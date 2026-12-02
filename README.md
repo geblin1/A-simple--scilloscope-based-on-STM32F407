@@ -57,7 +57,7 @@
 | 部件 | 型号 / 说明 |
 | :--- | :--- |
 | 主控板 | STM32F407ZGT6 核心板（168 MHz，1 MB Flash / 128 KB SRAM） |
-| 显示屏 | 2.4" ST7789 IPS，240×320 面板，SPI1 横屏使用 320×240，10.5 Mbit/s |
+| 显示屏 | 2.4" ST7789 IPS，240×320 面板，SPI1 横屏使用 320×240，21 Mbit/s（84 MHz / 4） |
 | 模拟前端 | 面包板搭建：1.65 V 偏置 + 可切换衰减（1 kΩ/1 kΩ 分压 + Rs 衰减电阻）+ 100 nF 去耦 + 肖特基钳位 |
 | 输入耦合 | 跳线甲：`IN`↔`DC` 直流耦合 / `AC`↔`DC` 交流耦合（串 100 nF） |
 | 输入量程 | 跳线乙：插 `MID` = 小量程；不插 = 大量程（需与该路 V/div 对应） |
@@ -275,7 +275,7 @@ Debug 构建实测（arm-none-eabi-gcc 14.3.1）：
 | :--- | :--- |
 | [PROJECT_SPEC.md](PROJECT_SPEC.md) | 需求、硬件引脚、前端方案、软件设计、资源预算、功能清单 |
 | [CONTROLS.md](CONTROLS.md) | 操作手册：按键/编码器、菜单逐项说明、触发/AUTO/标定/FFT 用法、FAQ |
-| [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | 约 2600 行调试记录：问题 1~34、各模块实现方法（LCD / FreeRTOS / 触发 / 调度 / 标定 / FFT / 分通道 V/div） |
+| [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | 约 2650 行调试记录：问题 1~34、各模块实现方法（LCD / FreeRTOS / 触发 / 调度 / 标定 / FFT / 分通道 V/div / DMA 模式） |
 | [LCD_UI_DESIGN.md](LCD_UI_DESIGN.md) | 界面布局、菜单、交互映射的设计稿与“实际实现”注记 |
 | [FRONTEND_BIAS_DESIGN.md](FRONTEND_BIAS_DESIGN.md) | 模拟前端：偏置原理、跳线组合、元件清单、接线检查表 |
 
