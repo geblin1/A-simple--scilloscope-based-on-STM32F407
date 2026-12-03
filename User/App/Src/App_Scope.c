@@ -84,12 +84,10 @@
 /* 横屏一屏 320 列，一列一个采样点 */
 #define APP_CAP_LEN         320U
 
-/* 触发窗口：比一屏多采一些，触发点固定放在屏幕中线。
-   APP_TRIG_PRE   = 中线左侧样本数（一屏的一半）
-   APP_TRIG_POST  = 中线右侧样本数（必须凑满一屏）
-   APP_CAP_RAW    = 整段采集长度 = 一屏 + 左右两侧
-   例：320 + 160 + 160 = 640 点。多采的一倍数据只用于找触发点，
-   显示时只把其中连续 320 点交给界面任务。 */
+/* 触发窗口：固定采 640 点，显示窗从里面截 320 点。
+   APP_TRIG_PRE/POST 只用于 RAW 长度和"未触发时的中间窗口"；
+   实际预触发点数由 k_pre_samples[] 在运行时给出（0/80/160）。
+   640 = 320 + 160 + 160，保留左右各 160 点的搜索余量。 */
 #define APP_TRIG_PRE        160U
 #define APP_TRIG_POST       (APP_CAP_LEN - APP_TRIG_PRE)
 #define APP_CAP_RAW         (APP_CAP_LEN + APP_TRIG_PRE + APP_TRIG_POST)
@@ -149,7 +147,14 @@ typedef struct
     uint8_t  menu_sel;
     uint8_t  trig_src;       /* 触发通道：1 / 2 */
     uint8_t  trig_edge;      /* Trigger_Edge：关 / 上升 / 下降 */
+    uint8_t  trig_mode;      /* APP_TRIG_MODE_xxx */
+    uint8_t  trig_pre_idx;   /* 0 / 1 / 2 -> 0% / 25% / 50% */
+    uint8_t  holdoff_idx;    /* 0..APP_HOLDOFF_COUNT-1 */
+    uint8_t  acq_phase;      /* APP_PHASE_xxx，采集/界面共享 */
+    uint8_t  single_done;    /* SINGLE 已完成并停采 */
+    uint8_t  acq_error;      /* 最近一帧采集失败 */
     int32_t  trig_level_mv;  /* 触发电平（mV，带符号） */
+    uint32_t holdoff_until;  /* Holdoff 到期 tick；0 = 无 */
     uint32_t sps;
     uint32_t tdiv_us;
 } App_State;
@@ -163,12 +168,40 @@ typedef struct
     uint32_t       sps;
     uint32_t       seq;      /* 发布序号，0 表示还没有任何一帧 */
     uint8_t        trig;     /* 本帧触发状态，见 APP_TRIG_STATE_xxx */
+    uint16_t       trig_x;   /* 锁定帧触发点 x；未锁定为 APP_TRIG_X_INVALID */
 } Scope_Frame;
 
 /* 本帧触发状态（随帧发布，界面任务据此画触发电平标记） */
 #define APP_TRIG_STATE_OFF      0U   /* 触发关闭：不画标记 */
 #define APP_TRIG_STATE_LOCKED   1U   /* 找到触发点：灰色虚线 */
 #define APP_TRIG_STATE_MISSING  2U   /* 没找到触发点：红色虚线 */
+
+/* 触发模式 / 采集相位（s_st 与界面共享的 8 位标量） */
+#define APP_TRIG_MODE_AUTO      0U
+#define APP_TRIG_MODE_NORMAL    1U
+#define APP_TRIG_MODE_SINGLE    2U
+#define APP_TRIG_MODE_COUNT     3U
+
+#define APP_PHASE_HOLD          0U
+#define APP_PHASE_ARMED         1U
+#define APP_PHASE_WAIT          2U
+#define APP_PHASE_LOCKED        3U
+#define APP_PHASE_HOLDOFF       4U
+#define APP_PHASE_DONE          5U
+#define APP_PHASE_ERROR         6U
+
+#define APP_TRIG_X_INVALID      0xFFFFU
+
+#define APP_PRE_COUNT           3U
+#define APP_HOLDOFF_COUNT       6U
+
+/* 预触发比例只开放 0 / 25 / 50%；post 必须补满一屏 */
+static const uint16_t k_pre_samples[APP_PRE_COUNT] = { 0U, 80U, 160U };
+static const uint8_t  k_pre_pct[APP_PRE_COUNT]     = { 0U, 25U, 50U };
+static const uint16_t k_holdoff_ms[APP_HOLDOFF_COUNT] =
+{
+    0U, 20U, 50U, 100U, 200U, 500U
+};
 
 static App_State       s_st;
 static uint32_t        s_raw[APP_CAP_RAW];   /* 采集任务私有：DMA 目标缓冲 */
@@ -181,6 +214,7 @@ static SemaphoreHandle_t s_lock;             /* 保护 s_frame / s_have_frame */
 static SemaphoreHandle_t s_bus_lock;         /* 屏刷(SPI) 与 ADC 采集互斥 */
 static uint8_t         s_have_frame;         /* 至少发布过一帧（互斥量保护） */
 static uint8_t         s_draw_pending;       /* 有一帧欠着没画（界面任务私有） */
+static uint8_t         s_phase_last;         /* 上次画出的采集相位（界面私有） */
 static uint8_t         s_auto_pass;          /* AUTO 还要在新帧上再算几遍（界面私有） */
 static Fft_Result      s_fft;                /* 界面私有：最近一次频谱结果 */
 static uint32_t        s_fft_seq;            /* s_fft 对应的帧序号（0 = 还没算过） */
@@ -323,7 +357,29 @@ static void App_Timebase(void)
 
 /* 迟滞取 1/20 格（一格的 5%）：太小会被噪声反复穿越，太大又难触发。
    至少 1 mV，否则整型除法会把小档位压成 0，退化成单阈值比较。 */
-static void App_TriggerConfig(Trigger_Config *cfg)
+static uint16_t App_PreSamples(void)
+{
+    uint8_t idx = s_st.trig_pre_idx;
+
+    if (idx >= APP_PRE_COUNT)
+    {
+        idx = (uint8_t)(APP_PRE_COUNT - 1U);
+    }
+    return k_pre_samples[idx];
+}
+
+static uint16_t App_HoldoffMs(void)
+{
+    uint8_t idx = s_st.holdoff_idx;
+
+    if (idx >= APP_HOLDOFF_COUNT)
+    {
+        idx = (uint8_t)(APP_HOLDOFF_COUNT - 1U);
+    }
+    return k_holdoff_ms[idx];
+}
+
+static void App_TriggerConfig(Trigger_Config *cfg, uint16_t pre)
 {
     int32_t hyst = (int32_t)App_TrigVdivMv() / 20;
 
@@ -332,11 +388,16 @@ static void App_TriggerConfig(Trigger_Config *cfg)
         hyst = 1;
     }
 
+    if (pre >= APP_CAP_LEN)
+    {
+        pre = (uint16_t)(APP_CAP_LEN - 1U);
+    }
+
     cfg->level_mv      = s_st.trig_level_mv;
     cfg->hysteresis_mv = hyst;
     cfg->edge          = (Trigger_Edge)s_st.trig_edge;
-    cfg->pre_samples   = (uint16_t)APP_TRIG_PRE;
-    cfg->post_samples  = (uint16_t)APP_TRIG_POST;
+    cfg->pre_samples   = pre;
+    cfg->post_samples  = (uint16_t)(APP_CAP_LEN - pre);
 }
 
 /* 触发电平限制在屏幕上下各 5 格以内：再往外就永远碰不到波形，
@@ -365,6 +426,153 @@ static void App_StepEdge(int16_t delta)
         v += 3;
     }
     s_st.trig_edge = (uint8_t)(v % 3);
+}
+
+/* 菜单里的循环步进：AUTO/NORMAL/SINGLE、预触发、Holdoff 共用 */
+static uint8_t App_StepCyclic(uint8_t idx, int16_t delta, uint8_t count)
+{
+    int16_t v;
+
+    if (count == 0U)
+    {
+        return 0U;
+    }
+
+    v = (int16_t)idx + delta;
+    while (v < 0)
+    {
+        v = (int16_t)(v + (int16_t)count);
+    }
+    return (uint8_t)(v % (int16_t)count);
+}
+
+/* 上一次触发后的 Holdoff 是否还没到期；tick 回绕用有符号差值判断 */
+static uint8_t App_HoldoffActive(uint32_t now)
+{
+    uint32_t until = s_st.holdoff_until;
+
+    if (until == 0U)
+    {
+        return 0U;
+    }
+    return ((int32_t)(now - until) < 0) ? 1U : 0U;
+}
+
+/* 模式/预触发/Holdoff 改变后重新武装：清掉单次完成和旧 Holdoff，不改 running */
+static void App_TriggerRearm(void)
+{
+    taskENTER_CRITICAL();
+    s_st.single_done   = 0U;
+    s_st.holdoff_until = 0U;
+    s_st.acq_error     = 0U;
+    s_st.acq_phase     = (s_st.running != 0U) ? APP_PHASE_ARMED : APP_PHASE_HOLD;
+    taskEXIT_CRITICAL();
+}
+
+/* KEY4：HOLD -> RUN（重新武装）/ RUN -> HOLD。所有状态迁移在短临界区内完成。 */
+static void App_ToggleRun(void)
+{
+    taskENTER_CRITICAL();
+
+    if (s_st.running != 0U)
+    {
+        s_st.running       = 0U;
+        s_st.single_done   = 0U;
+        s_st.holdoff_until = 0U;
+        s_st.acq_error     = 0U;
+        s_st.acq_phase     = APP_PHASE_HOLD;
+    }
+    else
+    {
+        s_st.running       = 1U;
+        s_st.single_done   = 0U;
+        s_st.holdoff_until = 0U;
+        s_st.acq_error     = 0U;
+        s_st.acq_phase     = APP_PHASE_ARMED;
+    }
+
+    taskEXIT_CRITICAL();
+}
+
+/* 触发策略：决定本帧是否发布，以及发布成什么状态。
+   返回 1 = 发布；0 = 保持上一帧。found 对应 APP_TRIG_STATE_LOCKED。 */
+static uint8_t App_TriggerPolicyStep(uint8_t found, uint16_t trig_x, uint32_t now,
+                                     uint8_t *publish_state, uint16_t *publish_x)
+{
+    uint8_t  mode          = s_st.trig_mode;
+    uint8_t  holdoff_active = App_HoldoffActive(now);
+    uint16_t holdoff_ms    = App_HoldoffMs();
+
+    *publish_state = APP_TRIG_STATE_OFF;
+    *publish_x     = APP_TRIG_X_INVALID;
+
+    /* 触发关闭：三种模式都自由运行，SINGLE 也不停 */
+    if (s_st.trig_edge == (uint8_t)TRIGGER_EDGE_OFF)
+    {
+        taskENTER_CRITICAL();
+        s_st.acq_phase = APP_PHASE_WAIT;
+        taskEXIT_CRITICAL();
+        return 1U;
+    }
+
+    if ((found != 0U) && (holdoff_active == 0U))
+    {
+        if (mode == APP_TRIG_MODE_SINGLE)
+        {
+            taskENTER_CRITICAL();
+            s_st.running       = 0U;
+            s_st.single_done   = 1U;
+            s_st.holdoff_until = 0U;
+            s_st.acq_phase     = APP_PHASE_DONE;
+            taskEXIT_CRITICAL();
+
+            *publish_state = APP_TRIG_STATE_LOCKED;
+            *publish_x     = trig_x;
+            return 1U;
+        }
+
+        taskENTER_CRITICAL();
+        if (holdoff_ms != 0U)
+        {
+            s_st.holdoff_until = now + pdMS_TO_TICKS(holdoff_ms);
+        }
+        else
+        {
+            s_st.holdoff_until = 0U;
+        }
+        s_st.acq_phase = (holdoff_ms != 0U) ? APP_PHASE_HOLDOFF
+                                            : APP_PHASE_LOCKED;
+        taskEXIT_CRITICAL();
+
+        *publish_state = APP_TRIG_STATE_LOCKED;
+        *publish_x     = trig_x;
+        return 1U;
+    }
+
+    if (mode == APP_TRIG_MODE_AUTO)
+    {
+        if (holdoff_active == 0U)
+        {
+            taskENTER_CRITICAL();
+            s_st.acq_phase = APP_PHASE_WAIT;
+            taskEXIT_CRITICAL();
+
+            *publish_state = APP_TRIG_STATE_MISSING;
+            *publish_x     = APP_TRIG_X_INVALID;
+            return 1U;
+        }
+
+        taskENTER_CRITICAL();
+        s_st.acq_phase = APP_PHASE_HOLDOFF;
+        taskEXIT_CRITICAL();
+        return 0U;
+    }
+
+    taskENTER_CRITICAL();
+    s_st.acq_phase = (holdoff_active != 0U) ? APP_PHASE_HOLDOFF
+                                            : APP_PHASE_WAIT;
+    taskEXIT_CRITICAL();
+    return 0U;
 }
 
 /* ------------------------------------------------------------------ */
@@ -396,16 +604,24 @@ static uint32_t App_CaptureTimeoutMs(uint32_t sps)
    输出第 i 点对应 (index - PRE + i) + frac 个采样周期，
    于是第 160 点恰好落在穿越时刻（屏幕中线），触发点不再随采样网格跳动。
    就地覆盖是安全的：源下标 a = index - PRE + i 满足 a >= i（index >= PRE）。 */
-static void App_ResampleWindow(int32_t *buf, uint16_t index, uint16_t frac_q16)
+static void App_ResampleWindow(int32_t *buf, uint16_t index, uint16_t frac_q16,
+                              uint16_t pre)
 {
     uint32_t i;
     uint32_t a;
     int32_t  v0;
     int32_t  v1;
 
+    /* 调用方 App_Capture 已经校验；这里再守一次，避免坏参数越界读。 */
+    if ((pre > index) ||
+        (((uint32_t)index - (uint32_t)pre + APP_CAP_LEN) >= APP_CAP_RAW))
+    {
+        return;
+    }
+
     for (i = 0U; i < APP_CAP_LEN; i++)
     {
-        a  = (uint32_t)index - (uint32_t)APP_TRIG_PRE + i;
+        a  = (uint32_t)index - (uint32_t)pre + i;
         v0 = buf[a];
         v1 = buf[a + 1U];
 
@@ -445,13 +661,25 @@ static int32_t App_AutoLevel(const int32_t *mv)
                 触发锁定时为 0（两路已就地重采样，第 160 点就是穿越时刻）；
                 没触发 / 触发关闭时是整段里的裸窗口起点。
    *trig_state APP_TRIG_STATE_xxx
-   返回 1 表示 DMA 采集正常完成（超时也照样换算，画面不会出现假 0 线）。 */
-static uint8_t App_Capture(uint32_t sps, uint16_t *win_start, uint8_t *trig_state)
+   返回 1 表示 DMA 采集正常完成；失败时不换算、不发布，由调用方置错误态。 */
+static uint8_t App_Capture(uint32_t sps, uint16_t pre,
+                           uint16_t *win_start, uint8_t *trig_state,
+                           uint16_t *trig_x)
 {
     uint16_t i;
     uint8_t  status;
-    uint32_t start = (uint32_t)APP_TRIG_PRE;
+    uint16_t start = (uint16_t)APP_TRIG_PRE;
     uint8_t  state = APP_TRIG_STATE_OFF;
+    uint16_t tx    = APP_TRIG_X_INVALID;
+
+    if (pre >= APP_CAP_LEN)
+    {
+        pre = (uint16_t)(APP_CAP_LEN - 1U);
+    }
+
+    *win_start  = start;
+    *trig_state = state;
+    *trig_x     = tx;
 
     status = (uint8_t)ADC_Drv_CaptureStart(s_raw, APP_CAP_RAW);
     if (status == (uint8_t)ADC_DRV_OK)
@@ -460,8 +688,14 @@ static uint8_t App_Capture(uint32_t sps, uint16_t *win_start, uint8_t *trig_stat
         (void)ADC_Drv_CaptureStop();
     }
 
-    /* 不管成功还是超时都换算一遍：超时时缓冲区里可能是上一次的旧数据，
-       但至少不会让画面上出现全 0 的假直线。 */
+    /* 失败时不用旧缓冲凑一帧：上一帧的波形比"把旧数据当新数据"更诚实。 */
+    if (status != (uint8_t)ADC_DRV_OK)
+    {
+        s_st.acq_error = 1U;
+        return 0U;
+    }
+    s_st.acq_error = 0U;
+
     for (i = 0U; i < APP_CAP_RAW; i++)
     {
         s_mv1[i] = Frontend_RawToMv(FRONTEND_CH1, ADC_Drv_WordCh1(s_raw[i]));
@@ -473,18 +707,17 @@ static uint8_t App_Capture(uint32_t sps, uint16_t *win_start, uint8_t *trig_stat
         Trigger_Config  cfg;
         Trigger_Point   tp;
         const int32_t  *ch;
+        uint8_t         mode = s_st.trig_mode;
 
-        App_TriggerConfig(&cfg);
+        App_TriggerConfig(&cfg, pre);
         ch = (s_st.trig_src == 2U) ? s_mv2 : s_mv1;
 
         state = APP_TRIG_STATE_MISSING;      /* 先假定找不到 */
         tp    = Trigger_Find(ch, (uint16_t)APP_CAP_RAW, &cfg);
 
-        /* AUTO 电平：指定电平找不到触发点时，再取信号中点试一次。
-           单极性 PWM / 逻辑信号在默认 0 mV 下永远凑不出"先低于电平-迟滞"，
-           没有这一步用户必须先进菜单把电平调进幅度范围。成功时把实际用到
-           的电平写回状态，菜单里的数值和屏幕上的电平线会一起跟过去。 */
-        if (tp.index < 0)
+        /* AUTO 电平只在 AUTO 模式回退；NORMAL/SINGLE 必须严格按用户电平，
+           否则单次触发会"自己改电平然后触发"，不可解释。 */
+        if ((tp.index < 0) && (mode == APP_TRIG_MODE_AUTO))
         {
             int32_t auto_level = App_AutoLevel(ch);
 
@@ -501,29 +734,34 @@ static uint8_t App_Capture(uint32_t sps, uint16_t *win_start, uint8_t *trig_stat
 
         if (tp.index >= 0)
         {
-            /* 用亚采样位置把两路都重采样到同一个时间原点：触发时刻正好
-               落在显示窗第 160 点（屏幕中线）。这样相邻帧的波形只差 ADC
-               噪声，增量刷新的行指纹能跳过绝大部分行，刷新率才不会被
-               触发的 ±1 像素相位抖动拖回"整屏重画"的水平。
-               重采样后显示窗口固定从 0 开始。 */
-            App_ResampleWindow(s_mv1, (uint16_t)tp.index, tp.frac_q16);
-            App_ResampleWindow(s_mv2, (uint16_t)tp.index, tp.frac_q16);
-            start = 0U;
-            state = APP_TRIG_STATE_LOCKED;
+            /* 预触发为 pre 时，输出第 i 点的源下标是 index-pre+i；
+               第 pre 点正好对齐穿越时刻。边界由 Trigger_Find 的
+               first/last 保证，这里再显式校验一次。 */
+            if ((tp.index >= (int32_t)pre) &&
+                (((uint32_t)tp.index - (uint32_t)pre + APP_CAP_LEN) < APP_CAP_RAW))
+            {
+                App_ResampleWindow(s_mv1, (uint16_t)tp.index, tp.frac_q16, pre);
+                App_ResampleWindow(s_mv2, (uint16_t)tp.index, tp.frac_q16, pre);
+                start = 0U;
+                state = APP_TRIG_STATE_LOCKED;
+                tx    = pre;
+            }
         }
     }
 
-    *win_start  = (uint16_t)start;
+    *win_start  = start;
     *trig_state = state;
+    *trig_x     = tx;
 
-    return (status == (uint8_t)ADC_DRV_OK) ? 1U : 0U;
+    return 1U;
 }
 
 /* 把本帧交给界面任务：持锁只做内存拷贝，不碰任何硬件。
    win_start 是显示窗口在整段采集里的起点（触发点左侧），
    只发布这一窗 320 点，界面层不需要知道触发搜索的存在。 */
 static void App_PublishFrame(const Measure_Result meas[2], uint32_t sps,
-                             uint16_t win_start, uint8_t trig_state)
+                             uint16_t win_start, uint8_t trig_state,
+                             uint16_t trig_x)
 {
     if (s_lock == NULL)
     {
@@ -539,8 +777,9 @@ static void App_PublishFrame(const Measure_Result meas[2], uint32_t sps,
     (void)memcpy(s_frame.mv2, &s_mv2[win_start], sizeof(s_frame.mv2));
     s_frame.meas[0] = meas[0];
     s_frame.meas[1] = meas[1];
-    s_frame.sps  = sps;
-    s_frame.trig = trig_state;
+    s_frame.sps    = sps;
+    s_frame.trig   = trig_state;
+    s_frame.trig_x = trig_x;
     s_frame.seq++;
     s_have_frame = 1U;
 
@@ -568,9 +807,10 @@ static uint8_t App_PullFrame(void)
         (void)memcpy(s_view.mv2, s_frame.mv2, sizeof(s_view.mv2));
         s_view.meas[0] = s_frame.meas[0];
         s_view.meas[1] = s_frame.meas[1];
-        s_view.sps  = s_frame.sps;
-        s_view.trig = s_frame.trig;
-        s_view.seq  = s_frame.seq;
+        s_view.sps    = s_frame.sps;
+        s_view.trig   = s_frame.trig;
+        s_view.trig_x = s_frame.trig_x;
+        s_view.seq    = s_frame.seq;
         got = 1U;
     }
 
@@ -583,6 +823,18 @@ static uint8_t App_PullFrame(void)
 /* 绘制                                                                */
 /* ------------------------------------------------------------------ */
 
+/* 状态栏显示“屏幕上这一帧”的时基，而不是下一次采集才会用的待生效设置。
+   SINGLE/HOLD 停采后改 Time/div，旧帧不可能凭空换时基；用 s_view.sps
+   让时间/采样率与波形保持一致，菜单仍显示待生效值。 */
+static uint32_t App_DisplaySps(void)
+{
+    if ((s_view.seq != 0U) && (s_view.sps != 0U))
+    {
+        return s_view.sps;
+    }
+    return s_st.sps;
+}
+
 static void App_DrawBars(void)
 {
     static StatusBar_Info s_sb_prev;   /* 上一次真正画到屏上的状态栏内容 */
@@ -590,19 +842,25 @@ static void App_DrawBars(void)
 
     StatusBar_Info sb;
     ParamBar_Info  pb;
+    uint32_t       disp_sps;
 
     /* 先清零，结构体填充字节才不会让 memcmp 误判 */
     (void)memset(&sb, 0, sizeof(sb));
 
+    /* 状态栏跟当前显示帧走：SINGLE/HOLD 停采后改 Time/div 只影响下一次
+       采集；旧帧的时基/采样率保持不变，菜单里显示待生效值并标 PEND。 */
+    disp_sps        = App_DisplaySps();
     sb.channel      = s_st.measure_ch;
     sb.vdiv_mv1     = App_VdivMv(FRONTEND_CH1);
     sb.vdiv_mv2     = App_VdivMv(FRONTEND_CH2);
-    sb.tdiv_us      = s_st.tdiv_us;
-    sb.sample_rate  = s_st.sps;
+    sb.tdiv_us      = (disp_sps != 0U) ? (APP_SPS_NUM / disp_sps) : s_st.tdiv_us;
+    sb.sample_rate  = disp_sps;
     sb.range1       = (uint8_t)Frontend_GetRange(FRONTEND_CH1);
     sb.range2       = (uint8_t)Frontend_GetRange(FRONTEND_CH2);
     sb.running      = s_st.running;
-    sb.rate_limited = s_st.rate_limited;
+    sb.setting_pending = ((s_view.seq != 0U) && (disp_sps != 0U) &&
+                          ((APP_SPS_NUM / disp_sps) != s_st.tdiv_us)) ? 1U : 0U;
+    sb.rate_limited = (sb.setting_pending != 0U) ? 0U : s_st.rate_limited;
     sb.fft          = (s_st.show_mode == APP_SHOW_FFT) ? 1U : 0U;
 
     /* 状态栏内容在多数帧里不变，整条重画要 14 KB，值得跳过 */
@@ -660,9 +918,77 @@ static void App_BuildSpectrum(const Fft_Result *fft)
     }
 }
 
+/* 当前模式的波形区角标：文字 + 颜色。不改变任何状态。 */
+static const char *App_TrigBadgeText(uint16_t *color)
+{
+    if ((s_st.acq_error != 0U) || (s_st.acq_phase == APP_PHASE_ERROR))
+    {
+        *color = VIEW_COLOR_SELECT;
+        return "ACQ ERROR";
+    }
+
+    if (s_st.trig_edge == (uint8_t)TRIGGER_EDGE_OFF)
+    {
+        *color = VIEW_COLOR_LABEL;
+        return "TRIG OFF";
+    }
+
+    if ((s_st.running == 0U) && (s_st.acq_phase != APP_PHASE_DONE))
+    {
+        *color = VIEW_COLOR_HOLD;
+        return "HOLD";
+    }
+
+    if (s_st.trig_mode == APP_TRIG_MODE_AUTO)
+    {
+        /* 用当前相位而不是上一帧的 trig 状态：刚切回 AUTO / 重新武装时，
+           屏幕上的旧帧可能还带着 LOCKED，不能继续显示 AUTO TRIG。 */
+        if ((s_st.acq_phase == APP_PHASE_LOCKED) ||
+            (s_st.acq_phase == APP_PHASE_HOLDOFF))
+        {
+            *color = VIEW_COLOR_RUN;
+            return "AUTO TRIG";
+        }
+        *color = VIEW_COLOR_LABEL;
+        return "AUTO FREE";
+    }
+
+    if (s_st.trig_mode == APP_TRIG_MODE_NORMAL)
+    {
+        if (s_st.acq_phase == APP_PHASE_HOLDOFF)
+        {
+            *color = VIEW_COLOR_HOLD;
+            return "NORMAL HOLD";
+        }
+        if (s_st.acq_phase == APP_PHASE_LOCKED)
+        {
+            *color = VIEW_COLOR_RUN;
+            return "NORMAL TRIG";
+        }
+        *color = VIEW_COLOR_HOLD;
+        return "NORMAL WAIT";
+    }
+
+    if (s_st.acq_phase == APP_PHASE_DONE)
+    {
+        *color = VIEW_COLOR_RUN;
+        return "SINGLE DONE";
+    }
+    if (s_st.running != 0U)
+    {
+        *color = VIEW_COLOR_HOLD;
+        return "SINGLE ARMED";
+    }
+
+    *color = VIEW_COLOR_HOLD;
+    return "HOLD";
+}
+
 static void App_DrawWave(void)
 {
     WaveView_Data wd;
+    const char   *badge;
+    uint16_t      badge_fg;
 
     /* 还没采到过数据（上电 HOLD 状态）：保持空白，不要画一条假的 0 V 直线 */
     if (s_view.seq == 0U)
@@ -684,6 +1010,9 @@ static void App_DrawWave(void)
         }
         App_BuildSpectrum(&s_fft);
 
+        /* 频谱模式不画时域触发标记；先清掉可能残留的旧标记。 */
+        WaveView_DrawTriggerPos(0U, 0U);
+
         wd.ch1        = (is_ch1 != 0U) ? s_spec : 0;
         wd.ch2        = (is_ch1 != 0U) ? 0 : s_spec;
         wd.count      = APP_CAP_LEN;
@@ -694,7 +1023,12 @@ static void App_DrawWave(void)
         wd.show2      = (uint8_t)((is_ch1 != 0U) ? 0U : 1U);
         wd.trig_mv    = 0;
         wd.trig_state = APP_TRIG_STATE_OFF;   /* 频谱模式下不画触发电平线 */
+        wd.trig_x     = 0U;
+        wd.trig_x_valid = 0U;
         WaveView_DrawTrace(&wd);
+
+        badge = App_TrigBadgeText(&badge_fg);
+        WaveView_DrawBadge(badge, badge_fg);
         return;
     }
 
@@ -714,17 +1048,34 @@ static void App_DrawWave(void)
     wd.trig_state = (s_st.trig_edge == (uint8_t)TRIGGER_EDGE_OFF)
                         ? APP_TRIG_STATE_OFF
                         : s_view.trig;
+    wd.trig_x = s_view.trig_x;
+    wd.trig_x_valid = ((wd.trig_state == APP_TRIG_STATE_LOCKED) &&
+                       (wd.trig_x < APP_CAP_LEN)) ? 1U : 0U;
     WaveView_DrawTrace(&wd);
+
+    /* 标记先画、角标后画：角标固定在 x=5..78，0/80/160 三个标记位置都不重叠。 */
+    WaveView_DrawTriggerPos(wd.trig_x, wd.trig_x_valid);
+    badge = App_TrigBadgeText(&badge_fg);
+    WaveView_DrawBadge(badge, badge_fg);
 }
 
 static void App_DrawMenu(void)
 {
     ScopeMenu_Info mi;
+    uint8_t pre_idx = s_st.trig_pre_idx;
+
+    if (pre_idx >= APP_PRE_COUNT)
+    {
+        pre_idx = (uint8_t)(APP_PRE_COUNT - 1U);
+    }
 
     mi.sel          = s_st.menu_sel;
     mi.vdiv_mv1     = App_VdivMv(FRONTEND_CH1);
     mi.vdiv_mv2     = App_VdivMv(FRONTEND_CH2);
     mi.tdiv_us      = k_tdiv_us[s_st.tdiv_idx];
+    mi.trig_mode    = s_st.trig_mode;
+    mi.trig_pre     = k_pre_pct[pre_idx];
+    mi.holdoff_ms   = App_HoldoffMs();
     mi.trig_src     = s_st.trig_src;
     mi.trig_edge    = (Trigger_Edge)s_st.trig_edge;
     mi.trig_level_mv = s_st.trig_level_mv;
@@ -920,8 +1271,8 @@ static uint8_t App_HandleMain(int16_t d1, int16_t d2, uint8_t key)
     }
     else if (key == 4U)
     {
-        s_st.running = (s_st.running == 0U) ? 1U : 0U;
-        redraw       = 1U;
+        App_ToggleRun();
+        redraw = 1U;
     }
 
     /* 编码器1：当前通道的垂直档位（两路各自独立，KEY1 决定调哪一路） */
@@ -1210,6 +1561,24 @@ static uint8_t App_HandleMenu(int16_t d1, int16_t d2, uint8_t key)
                 App_ClampLevel();
                 break;
 
+            case SCOPE_MENU_ROW_TRIG_MODE:
+                s_st.trig_mode = App_StepCyclic(s_st.trig_mode, d2,
+                                                APP_TRIG_MODE_COUNT);
+                App_TriggerRearm();
+                break;
+
+            case SCOPE_MENU_ROW_PRE:
+                s_st.trig_pre_idx = App_StepCyclic(s_st.trig_pre_idx, d2,
+                                                   APP_PRE_COUNT);
+                App_TriggerRearm();
+                break;
+
+            case SCOPE_MENU_ROW_HOLDOFF:
+                s_st.holdoff_idx = App_StepCyclic(s_st.holdoff_idx, d2,
+                                                  APP_HOLDOFF_COUNT);
+                App_TriggerRearm();
+                break;
+
             default:
                 break;
         }
@@ -1237,10 +1606,20 @@ void App_Scope_Init(void)
     s_st.trig_src     = 1U;                          /* 默认在 CH1 上触发 */
     s_st.trig_edge    = (uint8_t)TRIGGER_EDGE_RISING;/* 默认上升沿 */
     s_st.trig_level_mv = 0;                          /* 默认以 0 V 为触发电平 */
+    s_st.trig_mode    = APP_TRIG_MODE_AUTO;          /* 默认 AUTO：与旧版自由运行一致 */
+    s_st.trig_pre_idx = 2U;                          /* 默认 50% 预触发 = 160 点 */
+    s_st.holdoff_idx  = 0U;                          /* 默认无 Holdoff */
+    s_st.acq_phase    = APP_PHASE_HOLD;              /* 上电 HOLD */
+    s_st.single_done  = 0U;
+    s_st.acq_error    = 0U;
+    s_st.holdoff_until = 0U;
 
     (void)memset(&s_frame, 0, sizeof(s_frame));
     (void)memset(&s_view, 0, sizeof(s_view));
-    s_have_frame = 0U;
+    s_frame.trig_x = APP_TRIG_X_INVALID;
+    s_view.trig_x  = APP_TRIG_X_INVALID;
+    s_phase_last   = APP_PHASE_HOLD;
+    s_have_frame   = 0U;
 
     /* 帧交接互斥量：调度器启动前创建也是合法的 */
     s_lock = xSemaphoreCreateMutex();
@@ -1301,35 +1680,105 @@ static uint8_t App_UiDrawFrame(void)
     return 1U;
 }
 
+/* 采集相位变化时通知界面重画角标；返回 1 = 变了 */
+static uint8_t App_PhaseChanged(void)
+{
+    uint8_t phase = s_st.acq_phase;
+
+    if (phase != s_phase_last)
+    {
+        s_phase_last = phase;
+        return 1U;
+    }
+    return 0U;
+}
+
 uint8_t App_Scope_AcqStep(void)
 {
     uint32_t       sps;
+    uint32_t       now;
     uint16_t       win_start;
+    uint16_t       trig_x;
+    uint16_t       pre;
     uint8_t        trig_state;
+    uint8_t        mode;
+    uint8_t        edge;
+    uint8_t        found;
+    uint8_t        published;
+    uint8_t        pub_state;
+    uint16_t       pub_x;
     Measure_Result meas[2];
 
-    /* HOLD：不采集，直接把 CPU 让出去 */
+    /* HOLD：不采集，直接把 CPU 让出去。SINGLE 完成后 running=0 但相位要
+       保持 DONE，主界面角标才能显示 SINGLE DONE，不能被 HOLD 覆盖。 */
     if (s_st.running == 0U)
+    {
+        if (s_st.acq_phase != APP_PHASE_DONE)
+        {
+            taskENTER_CRITICAL();
+            s_st.acq_phase = APP_PHASE_HOLD;
+            taskEXIT_CRITICAL();
+        }
+        return 0U;
+    }
+
+    /* 单次已完成，但 running 还没来得及被主循环看到：不要重采。 */
+    if (s_st.single_done != 0U)
     {
         return 0U;
     }
 
     /* 参数各自是原子标量，先取到本地，保证一帧内用的是同一组值 */
-    sps = s_st.sps;
+    sps  = s_st.sps;
+    pre  = App_PreSamples();
+    mode = s_st.trig_mode;
+    edge = s_st.trig_edge;
 
     /* 采集期间不刷屏：避免 SPI 电流尖峰耦合进采样窗口（见 APP_SERIALIZE_ACQ_DRAW） */
     App_BusLock();
-    (void)App_Capture(sps, &win_start, &trig_state);
+    (void)App_Capture(sps, pre, &win_start, &trig_state, &trig_x);
     App_BusUnlock();
 
-    /* 波形和测量必须用同一份缓冲（同一个显示窗口）。采集判定失败时缓冲区里
-       也可能已经搬进了大半帧（波形区照样在画它），所以测量无条件跟着走，
-       否则会出现"波形在动、RMS/DC 一动不动"。
-       两路都测：HOLD 时按 KEY1 切通道，要能立刻显示另一路的最后一帧结果。 */
+    /* 只看本次采集的错误标志：成功时 App_Capture 已清零，不能让上一帧
+       遗留的 ERROR 相位把恢复后的采集永久挡在门外。 */
+    if (s_st.acq_error != 0U)
+    {
+        taskENTER_CRITICAL();
+        s_st.acq_phase = APP_PHASE_ERROR;
+        taskEXIT_CRITICAL();
+        return 0U;
+    }
+
+    /* 采集期间用户可能改了运行状态/模式/边沿/预触发：这一帧的窗口和触发
+       条件已经对不上，直接丢弃，等下一帧按新设置采。丢帧不发布，屏幕保持
+       上一帧，不会闪出半帧旧数据。 */
+    if ((s_st.running == 0U) || (mode != s_st.trig_mode) ||
+        (edge != s_st.trig_edge) || (pre != App_PreSamples()))
+    {
+        taskENTER_CRITICAL();
+        s_st.acq_phase = (s_st.running != 0U) ? APP_PHASE_ARMED
+                                              : APP_PHASE_HOLD;
+        taskEXIT_CRITICAL();
+        return 0U;
+    }
+
+    found = (trig_state == APP_TRIG_STATE_LOCKED) ? 1U : 0U;
+    now   = (uint32_t)xTaskGetTickCount();
+
+    /* 触发策略决定这一帧是发布、保持上一帧，还是 SINGLE 完成后停采。 */
+    published = App_TriggerPolicyStep(found, trig_x, now,
+                                      &pub_state, &pub_x);
+    if (published == 0U)
+    {
+        return 0U;
+    }
+
+    /* 波形和测量必须用同一份缓冲（同一个显示窗口）。两路都测：HOLD 时按
+       KEY1 切通道，要能立刻显示另一路的最后一帧结果。 */
     Measure_Analyze(&s_mv1[win_start], APP_CAP_LEN, sps, &meas[0]);
     Measure_Analyze(&s_mv2[win_start], APP_CAP_LEN, sps, &meas[1]);
 
-    App_PublishFrame(meas, sps, win_start, trig_state);
+    App_PublishFrame(meas, sps, win_start, pub_state, pub_x);
 
     return 1U;
 }
@@ -1386,6 +1835,13 @@ uint8_t App_Scope_UiStep(void)
             }
         }
 
+        /* 相位可能在菜单打开期间变化（NORMAL WAIT -> TRIG、SINGLE DONE），
+           角标必须跟着更新；没有新帧也要重画一次。 */
+        if (App_PhaseChanged() != 0U)
+        {
+            redraw = 1U;
+        }
+
         if (s_st.menu != 0U)
         {
             /* 仍在菜单里：重画波形区 + 弹窗 + 上下条带 */
@@ -1416,6 +1872,13 @@ uint8_t App_Scope_UiStep(void)
 
     /* 采集任务发布了更新的帧就重画；HOLD 时没有新帧，画面保持冻结 */
     if (App_PullFrame() != 0U)
+    {
+        redraw = 1U;
+    }
+
+    /* 相位变化不一定伴随新帧（NORMAL 等待、SINGLE 完成、采集错误），
+       角标要独立于帧序号更新。 */
+    if (App_PhaseChanged() != 0U)
     {
         redraw = 1U;
     }

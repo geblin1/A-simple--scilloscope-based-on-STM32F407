@@ -1277,7 +1277,7 @@ User/
   View/                                 ← 视图层：只调 Lcd / Font，不含 HAL
     Inc/  ScopeView.h                   ← 布局常量、配色、各 *Info 结构 + WaveView_Data
     Src/  View.c                        ← 整屏换底（上电 / 换页）
-          WaveView.c                    ← 增量刷新、脏行、行指纹、触发电平标记
+          WaveView.c                    ← 增量刷新、脏行、行指纹、触发电平标记、触发位置标记/状态角标
           StatusBar.c  ParamBar.c       ← 状态栏 / 参数栏（字段级增量）
   Algorithm/                            ← 纯计算：不包含任何硬件头文件
     Inc/  Measure.h  Trigger.h  Fft.h
@@ -1286,9 +1286,9 @@ User/
           Fft.c  FftTables.h            ← 256 点定点 FFT + 窗/旋转因子/log2 查表（表由 tools 生成）
   App/                                  ← 应用层：输入、状态机、编排
     Inc/  App_Scope.h  ScopeMenu.h  App_Rtos.h  ADC_NoiseTest.h
-    Src/  App_Scope.c                   ← AcqStep / UiStep：采集、触发、测量、菜单、标定
+    Src/  App_Scope.c                   ← AcqStep / UiStep：采集、触发策略、测量、菜单、标定
           App_Rtos.c                    ← 三个任务 + 启动调度器
-          ScopeMenu.c                   ← 220×170 设置弹窗（7 行）
+          ScopeMenu.c                   ← 220×170 设置弹窗（10 行、6 行可见、滚动页码）
           ADC_NoiseTest.c               ← 裸机噪声 A/B 对比（main.c 开关切换）
 
 Core/
@@ -1364,9 +1364,10 @@ Core/
       如果哪天 CubeMX 改了 DMA 句柄名，这里要同步改。
 - [x] ~~ADC 驱动的 FreeRTOS 适配~~：驱动内部按 `xTaskGetSchedulerState()` 自动分支，
       不再需要编译开关。当前（含 640 点触发采集、调度修复、逐通道标定、标定分母修复、
-      FFT 频谱与分通道 V/div）实测
-      **RAM 59 688 B (45.54 %)**、**FLASH 70 088 B (6.68 %)**；其中 `ucHeap` 32 KB、
-      三个任务实占约 6.5 KB，触发功能的 640 点缓冲另占约 3.8 KB。
+      FFT 频谱、分通道 V/div 与 F2 触发模式）实测
+      **RAM 59 704 B (45.55 %)**、**FLASH 73 084 B (6.97 %)**；其中 `ucHeap` 32 KB、
+      三个任务实占约 6.5 KB，触发功能的 640 点缓冲另占约 3.8 KB。F2 相对上一版
+      +2 992 B FLASH / +16 B RAM（详见 §15.9、§15.14）。
 - [ ] 若要继续压 RAM：`configTOTAL_HEAP_SIZE` 可从 32 KB 降到 16 KB（当前余量充足），
       但会让"堆不足"从不可能变成需要留意，建议先跑一段时间看 `g_monHeapFree` 再定。
 - [ ] 采样率上限受 ADC 采样时间限制：3 cycles 采样 + 12 cycles 转换 = 15 cycles @21 MHz
@@ -1442,7 +1443,8 @@ main.c:158:5: error: implicit declaration of function 'App_Scope_Loop'
 > 10 月 23 日修正标定换算分母后 FLASH **64 428 B**；同日晚加入 AUTO 自动设置后
 > **RAM 56 088 B / FLASH 65 380 B（6.24 %）**；加入 FFT 频谱后为
 > **RAM 59 680 B / FLASH 69 660 B（6.64 %）**；再加入分通道 V/div 后为
-> **RAM 59 688 B / FLASH 70 088 B（6.68 %）**（见第十五节 §15.9）。
+> **RAM 59 688 B / FLASH 70 088 B（6.68 %）**；F2 加入三种触发模式/预触发/Holdoff 后为
+> **RAM 59 704 B / FLASH 73 084 B（6.97 %）**（见第十五节 §15.9、§15.14）。
 
 ---
 
@@ -1633,12 +1635,15 @@ App_Scope_UiStep : bl App_BusLock / bl App_DrawWave / bl App_DrawBars / bl App_D
 
 | 参数 | 取值 | 理由 |
 | :--- | :--- | :--- |
-| 实际采集 | **640 点** = 320 显示 + 160 预触发 + 160 触发后 | 触发点放屏幕正中，两侧都有波形 |
-| 搜索窗口 | `k ∈ [160, 479]` | 保证 `k−160 ≥ 0` 且 `k+160 ≤ 639`，显示窗完整落在采集缓冲内 |
+| 实际采集 | **640 点** = 320 显示 + P 预触发 + (320−P) 触发后 | 默认 P=160，触发点在屏幕正中；F2 起 P 可设 0/80/160 |
+| 搜索窗口 | `k ∈ [max(P,1), 639−Q]`，Q=320−P | 默认 `[160, 479]`；保证显示窗完整落在采集缓冲内 |
 | 迟滞 | `触发通道的 V/div ÷ 20`（至少 1 mV） | 单阈值时噪声在电平附近反复穿越，触发点每帧跳一个采样点；滞回把"抖"压到 ≤1 px |
 | 触发电平步进 | `触发通道的 V/div ÷ 10` | 每个大格分 10 步，手感与 V/div 档位一致；分通道 V/div 后按触发源那一路算 |
 | 电平范围 | ±5 格 | 再远就永远碰不到波形，标记只会贴在边框上 |
 | 捕获超时 | `640×1000/sps + 100 ms`（上限 1500） | 慢时基 1 kSa/s 时一帧 640 ms，固定超时会每帧误判 |
+
+> 本节记录 2026-10-21 的初版实现：当时固定 160 点预触发、160 点后触发。F2 已改为
+> `P=0/80/160`、`Q=320−P`，并新增 AUTO/NORMAL/SINGLE 与 Holdoff，详见 §15.14。
 
 **关键代码**
 
@@ -1650,8 +1655,8 @@ App_Scope_UiStep : bl App_BusLock / bl App_DrawWave / bl App_DrawBars / bl App_D
 - `User/App/Src/App_Scope.c`：
   `App_Capture()` 采 640 点 → 逐点 `Frontend_RawToMv()` → 按触发源选通道 →
   `Trigger_Find()` → `App_ResampleWindow()` 用 `frac_q16` 对两路做就地线性插值，
-  把显示窗对齐到真实穿越时刻（`win_start = 0`）；没找到时 `win_start = 160`、
-  退回自由滚动。`App_PublishFrame()` 只发布这一窗 320 点，界面层完全不知道
+  把显示窗对齐到第 P 列（默认 `win_start = 0`、触发点在下标 160）；没找到时 `win_start = 160`、
+  退回原始缓冲中间 320 点自由滚动。`App_PublishFrame()` 只发布这一窗 320 点，界面层完全不知道
   触发搜索的存在。测量也改用这一窗（`Measure_Analyze(&s_mv1[win_start], ...)`），
   测量结果与屏幕上的波形严格对应。
 
@@ -1675,7 +1680,7 @@ RAM 增量约 3.8 KB 来自 640 点缓冲：`s_raw[640]`（4 B/点）+ `s_mv1[64
 AUTO 电平（`App_AutoLevel()`）再 +0.2 KB，触发功能最终为 55 048 B（5.25 %）。
 之后调度修复（问题 32）+256 B、逐通道标定（问题 33，含 HAL flash 驱动）+约 8.8 KB，
 标定分母修复 +308 B、AUTO 自动设置 +952 B、FFT 频谱 +4 280 B、分通道 V/div +428 B，
-**当前为 FLASH 70 088 B（6.68 %）/ RAM 59 688 B（45.54 %）**，完整增量表见 §15.9。
+**当前为 FLASH 73 084 B（6.97 %）/ RAM 59 704 B（45.55 %）**（含 F2），完整增量表见 §15.9。
 
 **代价**
 
@@ -1691,7 +1696,7 @@ AUTO 电平（`App_AutoLevel()`）再 +0.2 KB，触发功能最终为 55 048 B�
   上板后建议优先确认四件事：
   1. 默认（CH1、上升沿、0 mV 电平）下 1 kHz 正弦是否稳定锁定（灰色虚线、波形不动）；
   2. 触发电平扫到波形范围外时，是否退化为红色虚线 + 自由滚动（不黑屏、不冻屏）；
-  3. 菜单 7 行弹窗（220×170，当时为 5 行 220×130）是否把波形区盖得过多、退出后是否整片重画干净；
+  3. 菜单弹窗（F2 后 10 行/6 行可见、220×170；初版为 7 行）是否把波形区盖得过多、退出后是否整片重画干净；
   4. 慢时基（100 ms/div、1 kSa/s）下按键是否明显变迟钝（预期约 640 ms 一次）。
 
 **经验**
@@ -1837,7 +1842,7 @@ AUTO 电平（`App_AutoLevel()`）再 +0.2 KB，触发功能最终为 55 048 B�
 **验证状态**
 
 编译通过（`EXIT=0`、`-Wall` 零警告），当时 FLASH **55 304 B / 1 MB（5.27 %）**、
-RAM **55 864 B / 128 KB（42.62 %）**，CCMRAM 0（当前 70 088 B / 59 688 B，见第十五节）。**未上板**，上板重点看：
+RAM **55 864 B / 128 KB（42.62 %）**，CCMRAM 0（F2 后当前 73 084 B / 59 704 B，见第十五节）。**未上板**，上板重点看：
 上电按 KEY4 后立刻转编码器/按键是否马上响应；HOLD/RUN 反复切换是否跟手；
 慢时基下按键是否仍不卡。
 
@@ -2092,10 +2097,11 @@ for (i = 0U; i < APP_CAP_RAW; i++) {
 
 | 触发状态 | `win_start` | 含义 |
 |---|---|---|
-| `LOCKED`（找到触发点） | 0 | 重采样后的前 320 点，触发点在下标 160（屏幕中线） |
-| `MISSING`（没找到） | 160 | 原始缓存的中间 320 点，自由滚动 |
-| `OFF`（触发关闭） | 160 | 同上，不搜索、不画标记 |
+| `LOCKED`（找到触发点） | 0 | 重采样后的前 320 点，触发点在下标 P（屏幕第 P 列；默认 160，即中线） |
+| `MISSING`（没找到） | 160 | 原始缓存的中间 320 点，自由滚动（NORMAL/SINGLE 不发布新帧，保持上一帧） |
+| `OFF`（触发关闭） | 160 | 同上；三模式都自由运行，SINGLE 也不停 |
 
+P 由菜单 `Trig pre` 选 `0/80/160`，`Q=320−P`；`P=0` 时第 0 列就是触发点，搜索下界仍从 1 开始。
 缓冲：`s_raw[640]`、`s_mv1[640]`、`s_mv2[640]` = 3 × 2560 B = 7.5 KB；从 320 点改到 640 点时
 RAM 正好多 3.75 KB。超时用的是 `APP_CAP_RAW`（640）而不是 320，否则慢时基下会"没采完就判超时"。
 
@@ -2134,8 +2140,9 @@ Trigger_Point Trigger_Find(const int32_t *mv, uint16_t count,
                            const Trigger_Config *cfg);
 ```
 
-**搜索区间**：`count = 640`、`pre = post = 160`，所以 `k ∈ [160, 479]`。
-`k` 是"穿越前一刻"，保证 `k ≥ 1`、`k+1 < count`，且显示窗口 `start = k − 160` 落在 `[0, 319]`。
+**搜索区间**：`count = 640`，`P` 由 `k_pre_samples{0,80,160}` 选，`Q = 320 − P`，所以
+`k ∈ [max(P,1), 639−Q]`。默认 `P=160`、`Q=160` 时是 `[160, 479]`；`P=0` 时下界为 1。
+`k` 是"穿越前一刻"，保证 `k ≥ 1`、`k+1 < count`，且显示窗口起点 `start = k − P` 落在 `[0, 319]`。
 
 **判定条件**（迟滞带 `h`，上升沿）：
 
@@ -2165,7 +2172,7 @@ mv[k] <= level − h  且  mv[k+1] >= level + h
 frac = (level − v0) × 65536 / (v1 − v0)      // clamp 到 [0, 65535]
 ```
 
-上层把显示窗起点 `a = k − 160 + i` 处的两个相邻采样线性插值到"真实穿越时刻"：
+上层把显示窗起点 `a = k − P + i` 处的两个相邻采样线性插值到"真实穿越时刻"：
 
 ```c
 v0 = buf[a];
@@ -2173,19 +2180,20 @@ v1 = buf[a + 1];
 buf[i] = v0 + (int32_t)(((int64_t)(v1 - v0) * frac_q16) / 65536);
 ```
 
-`i = 160` 时输出值正好等于 `level` —— 触发点永远钉在屏幕中线。两路用**同一个** `index/frac`
+`i = P` 时输出值正好等于 `level` —— 触发点钉在屏幕第 P 列（默认 P=160，即中线）。两路用**同一个** `index/frac`
 重采样（同一时基、同一时刻），所以 CH1 触发时 CH2 也是对齐的。
 
-**没找到怎么办**：先按"信号中点"再试一次 —— `App_AutoLevel()` 扫 640 点取 `(min+max)/2`，
+**没找到怎么办**：只有 AUTO 模式会先按"信号中点"再试一次 —— `App_AutoLevel()` 扫 640 点取 `(min+max)/2`，
 与当前 `level_mv` 不同就改电平重试；命中则把新电平写回 `s_st.trig_level_mv`（菜单里能看到它变了）。
 这就是"单极性 PWM 默认 0 V 触发电平怎么都钉不住"的解法（问题 31）。纯直流信号没有穿越点，
-AUTO 也救不了，此时按没触发处理。
+AUTO 也救不了，此时按没触发处理。NORMAL/SINGLE 不自动改电平：没命中就不发布新帧，界面保持上一帧，
+用角标 `NORMAL WAIT` / `SINGLE ARMED` 提示。
 
 | 状态 | 触发源 | 标记 | 显示 |
 |---|---|---|---|
-| `APP_TRIG_STATE_OFF` | 不搜索 | 不画 | 自由滚动，`win_start = 160` |
-| `APP_TRIG_STATE_LOCKED` | 命中 | 灰虚线 | 钉住，`win_start = 0` |
-| `APP_TRIG_STATE_MISSING` | 未命中 | 红虚线 | 自由滚动，`win_start = 160` |
+| `APP_TRIG_STATE_OFF` | 不搜索 | 不画 | 自由滚动，`win_start = 160`；SINGLE 也不停 |
+| `APP_TRIG_STATE_LOCKED` | 命中 | 灰虚线 + 绿色位置标记 | 钉住，`win_start = 0`，触发点在第 P 列 |
+| `APP_TRIG_STATE_MISSING` | 未命中 | 红虚线 | 自由滚动，`win_start = 160`；NORMAL/SINGLE 不发布 |
 
 **经验**
 - 触发不改变采样率，只改变"从哪一点开始显示"；窗口始终是 320 点。
@@ -2229,6 +2237,19 @@ y = VIEW_WAVE_MID_Y − trig_mv × VIEW_PX_PER_VDIV / vdiv_mv
 那条虚线**，只能看 `Trig level` 的数值；按 KEY2 退出菜单时 `WaveView_Invalidate()` 会整片重画，
 线就出现了。这是覆盖式弹窗的固有限制，不是标记没画。
 
+**F2 新增：触发位置标记与状态角标**
+
+- 触发位置标记是一条绿色 `1 px` 竖线（顶部再画 `5 px` 横线作锚点），x 就是触发列 P：
+  默认 160，`Trig pre` 设 0%/25% 时分别为 0/80；它只表示"这一帧的触发点在哪一列"，
+  不参与测量，也不写进 `s_mv*`。
+- 只在"最近发布的帧是 LOCKED"时画；Edge=OFF、FFT、未锁定、或 NORMAL/SINGLE 没有发布新帧时
+  不画/可能保留上一帧的标记。位置或有效位变化时先擦旧标记，再让下一帧整片重绘。
+- 左上角固定 74×10 角标显示 10 种状态：`ACQ ERROR`、`TRIG OFF`、`HOLD`、`AUTO FREE`、
+  `AUTO TRIG`、`NORMAL WAIT`、`NORMAL TRIG`、`NORMAL HOLD`、`SINGLE ARMED`、`SINGLE DONE`。
+  角标先清底色再写字，不置 `s_valid=0`，不会每帧触发整片重画。
+- 菜单从 y=32 开始，会盖住电平虚线和波形中部，但触发位置标记在波形区顶部（y≈22..31），
+  通常仍可见；判断当前状态以角标为准。
+
 **经验**
 - 标记画在"行合成"阶段，不写进 `s_mv*` 数据，所以它不影响测量、也不进帧缓存。
 - 增量刷新下，任何"每帧都可能变"的叠加层都必须参与标脏和哈希，否则会留下残影。
@@ -2240,45 +2261,58 @@ y = VIEW_WAVE_MID_Y − trig_mv × VIEW_PX_PER_VDIV / vdiv_mv
 
 | 常量 | 值 | 说明 |
 |---|---|---|
-| `MENU_W` / `MENU_H` | 220 / 170 | 7 行，比 6 行版高 20 |
+| `MENU_W` / `MENU_H` | 220 / 170 | 10 行数据，一次显示 6 行 |
 | `MENU_X` | `(320−220)/2 = 50` | 水平居中 |
 | `MENU_Y` | 32 | 波形区 22..211 内垂直居中：`22 + (190−170)/2` |
-| `MENU_ROW_Y(i)` | `MENU_Y + 24 + i×20` | i=0..6 → 56 / 76 / 96 / 116 / 136 / 156 / 176 |
-| 标题 | `MENU_Y + 4` | "SETTINGS"，红字 |
+| `MENU_ROW_Y(i)` | `MENU_Y + 24 + i×20` | 可见槽位 i=0..5 → 56 / 76 / 96 / 116 / 136 / 156 |
+| 标题 | `MENU_Y + 4` | "SETTINGS"，红字；右侧页码 `first+1-first+6/10` |
 | 底部提示 | `MENU_Y + MENU_H − 字号 − 4` | "KEY2: back   ROT: change"，灰字 |
 
-七行的取值来源与编码器2 的行为：
+`Menu_FirstVisible(sel)` 决定首个可见行：`sel < 6` 时 `first = 0`；否则 `first = sel − 5`，
+上限 `10 − 6 = 4`。行文字 y 用**可见槽位** `i=0..5` 计算，不是绝对行号；所以选中第 10 行时，
+窗口显示第 5~10 行，选中行仍在最底部。
+
+十行的取值来源与编码器2 的行为：
 
 | 行 | 名称 | 值 | 编码器2 改什么 |
 |---|---|---|---|
 | 0 | `V/div C%u` | 100 mV … 10 V（7 档，**按当前通道**，行内并列显示两路值如 `500m/2.0V`） | 改当前通道档位 + `Frontend_SetRange(ch)`（≤1 V 档 = S，≥2 V 档 = W） |
 | 1 | `Time/div` | 20 µs … 100 ms（12 档） | 换档 + 重算 `sps`（`40 000 000 / tdiv_us`，钳 1 k..1 M） |
-| 2 | `Trig src` | CH1 / CH2 | 只切触发源（并夹触发电平 ±5 格） |
-| 3 | `Trig edge` | OFF / RISE / FALL | mod 3 循环 |
-| 4 | `Trig level` | 带符号 mV | 步进 `触发通道 V/div ÷ 10`，钳 ±5 格 |
-| 5 | `Auto set` | 显示 `KEY4` | 该行特殊：KEY4 执行一次自动设置，编码器2 不改值 |
-| 6 | `Cal` | CH1 / CH2 | 该行特殊：KEY1 切通道、KEY4 开始标定，编码器2 不改值 |
+| 2 | `Trig mode` | AUTO / NORMAL / SINGLE | mod 3 循环；改完调用 `App_TriggerRearm()` |
+| 3 | `Trig src` | CH1 / CH2 | 只切触发源（并夹触发电平 ±5 格） |
+| 4 | `Trig edge` | OFF / RISE / FALL | mod 3 循环 |
+| 5 | `Trig level` | 带符号 mV | 步进 `触发通道 V/div ÷ 10`，钳 ±5 格 |
+| 6 | `Trig pre` | 0% / 25% / 50% | 对应 P=0/80/160 点；改完调用 `App_TriggerRearm()` |
+| 7 | `Holdoff` | OFF / 20 / 50 / 100 / 200 / 500 ms | 六档循环；0 表示关；改完调用 `App_TriggerRearm()` |
+| 8 | `Auto set` | 显示 `KEY4` | 该行特殊：KEY4 执行一次自动设置，编码器2 不改值 |
+| 9 | `Cal` | CH1 / CH2 | 该行特殊：KEY1 切通道、KEY4 开始标定，编码器2 不改值 |
 
 按键映射（菜单打开时）：
 
 | 输入 | 行为 |
 |---|---|
-| 编码器1 | 在 7 行之间上下移动（循环） |
+| 编码器1 | 在 10 行之间上下移动（循环），选中行越界时整页滚动 |
 | 编码器2 | 改当前行的值（`Auto set` / `Cal` 行除外） |
 | KEY2 | 退出菜单：`menu = 0`、`WaveView_Invalidate()`，下一帧整片重画 |
 | KEY1 | **任何一行**都切当前通道（测量 + 触发源 + 编码器1 的 V/div + 标定目标） |
 | KEY4 | `Auto set` 行执行自动设置；`Cal` 行启动标定 |
 | KEY3 | 菜单里不响应 |
 
+在菜单里改 `Trig mode` / `Trig pre` / `Holdoff` 会调用 `App_TriggerRearm()`：清 `single_done`、
+`holdoff_until` 与 `acq_error`，相位按当前 `running` 置 `ARMED` 或 `HOLD`；它**不改变** RUN/HOLD。
+
 每行绘制顺序：整行底色（选中 `VIEW_COLOR_SELECT` 红底，否则 `VIEW_COLOR_BAR_BG` 黑底）→
-左标签（左对齐）→ 右侧数值（用 `Lcd_TextWidth()` 右对齐）。数值格式化集中成四个函数：
+左标签（左对齐）→ 右侧数值（用 `Lcd_TextWidth()` 右对齐）。数值格式化集中成七个函数：
 
 | 函数 | 例 |
 |---|---|
-| `Menu_FormatVdiv` | `500mV` / `1.00V` |
+| `Menu_FormatVdivShort` | `500m` / `1.0V` / `10V`（一行并列两路） |
 | `Menu_FormatTdiv` | `1.00ms` / `20us` |
 | `Menu_FormatEdge` | `OFF` / `RISE` / `FALL` |
 | `Menu_FormatLevel` | `+500mV` / `-1.20V` |
+| `Menu_FormatMode` | `AUTO` / `NORMAL` / `SINGLE` |
+| `Menu_FormatPre` | `0%` / `25%` / `50%` |
+| `Menu_FormatHoldoff` | `OFF` / `20ms` / `500ms` |
 
 **经验**
 - 覆盖式弹窗最简单：不用保存背景，但退出时必须整片重画（`WaveView_Invalidate()`），否则波形区会
@@ -2286,7 +2320,9 @@ y = VIEW_WAVE_MID_Y − trig_mv × VIEW_PX_PER_VDIV / vdiv_mv
 - 菜单里只响应 KEY2 和两个编码器；KEY3 不响应，KEY4 仅在 `Auto set` / `Cal` 行有定义，
   避免"想调电平却把运行状态切了"。
 - 单位换算只写在格式化函数里：10 月 23 日加 `Auto set` 行时只新增一个 switch case 和一行动作，
-  绘制逻辑没动。
+  绘制逻辑没动。F2 扩到 10 行时同理，只新增 `Menu_FormatMode/Pre/Holdoff` 三个函数。
+- 滚动只用 `first` 改变“从哪一行开始画”，不要改 `sel` 或重排数据；选中行始终是 `sel`，
+  页码也只由 `first` 推导。
 
 ### 15.7 逐通道两点标定
 
@@ -2396,8 +2432,8 @@ s_st.trig_src   = s_cal_ch;
 
 | 项目 | 当前值 | 占比 |
 |---|---|---|
-| FLASH | 70 088 B / 1 MB | 6.68 % |
-| RAM | 59 688 B / 128 KB | 45.54 % |
+| FLASH | 73 084 B / 1 MB | 6.97 % |
+| RAM | 59 704 B / 128 KB | 45.55 % |
 | CCMRAM | 0 B | — |
 
 各阶段的增量（用于以后判断"哪次改动贵"）：
@@ -2415,12 +2451,14 @@ s_st.trig_src   = s_cal_ch;
 | + AUTO 自动设置（V/div、Time/div） | 65 380 B | 56 088 B |
 | + FFT 频谱（256 点整数 FFT + 频谱显示） | 69 660 B | 59 680 B |
 | + 分通道 V/div（逐通道量程、状态栏两值两字母） | 70 088 B | 59 688 B |
+| + F2 触发模式/预触发/Holdoff（10 行菜单、角标、位置标记） | 73 084 B | 59 704 B |
 
 **帧率预期**：40 kSa/s、稳定触发时，行指纹大部分命中，一帧只刷变化的几十行，实测约 26–43 fps；
 没触发/自由滚动时每帧整片重画（46–122 KB、50–110 ms），看起来会慢 —— 这不是"又退化了"，而是
 触发确实没找到点（红线）。1 kSa/s 时一帧本身就要 640 ms，按键响应靠 ui 的有界取锁保持可用。
 
-**验证状态**：以上全部只经过 ARM 构建（`-Wall` 零警告）+ 静态审查，**未上板实测**。上板重点：
+**验证状态**：以上全部只经过 ARM 构建（`-Wall` 零警告）+ 静态审查，**未上板实测**。F2 的构建结果为
+0 错误/0 警告，FLASH 73 084 B、RAM 59 704 B；同样未上板。上板重点：
 
 1. 1 kHz 正弦、默认 500 mV/div：波形应钉住，电平线为灰色；
 2. 把 `Trig level` 调到信号范围外：线变红/青、波形自由滚动，AUTO 不应死循环；
@@ -2435,6 +2473,9 @@ s_st.trig_src   = s_cal_ch;
 9. `KEY3` 切到 FFT：1 kHz 正弦应在第 0 格与第 1 格之间出现一根谱线（40 kSa/s 时每格 2.50 kHz）；
    状态栏 V/div 位置显示 `FFT`、Time 位置显示 `2.50kHz/div`；HOLD 后频谱冻结；
    直流输入（探头短路到 GND）应基本没有谱线，而不是在 0 Hz 处顶出一根。
+10. F2 模式：AUTO 自由滚动/自动电平正常；NORMAL 把电平移到信号外应保持上一帧并显示 `NORMAL WAIT`；
+    SINGLE 抓到一帧后停采、角标 `SINGLE DONE`，KEY4 重新武装；Holdoff=100 ms 时相邻发布帧间隔
+    应不小于 100 ms（帧级量化，实际多一帧）；Trig pre 设 0%/25%/50% 时绿色触发标记分别落在第 0/80/160 列。
 
 ---
 
@@ -2666,3 +2707,116 @@ s_st.trig_src   = s_cal_ch;
   Circular 的边界是"环"，必须由软件自己维护读写位置与覆盖检测。
 - 判断要不要 Circular，先问"消费者是不是连续消费"；这里是每帧消费一次（换算 → 触发 →
   测量 → 绘制），不是连续流，所以 Normal 就是终点，而不是一个待优化的中间状态。
+
+---
+
+### 15.14 F2 三种触发模式、预触发与 Holdoff（2026-12-03）
+
+**问题**：15.3/15.4 的方案只能固定 50% 预触发，且没有“只抓一次”和“触发后等一段再抓”的能力。
+测单次脉冲、偶发毛刺或通信帧时，AUTO 的自由滚动会把目标冲掉；固定 160 点预触发也无法把
+触发点放到屏幕左边（看更多触发后内容）或最左边（预触发为 0）。F2 在不改 DMA 模型的前提下
+补上 AUTO/NORMAL/SINGLE、可调预触发与 Holdoff。
+
+**设计选择：保留 640 点 Normal DMA，不边采边判**
+
+- 现有采集是“一帧一停”：`ADC_Drv_CaptureStart(..., 640)` → 等 `NDTR==0` → 停 TIM2/DMA。
+  F2 没有改成环形缓冲或半传输中断，也没有在 DMA 写入过程中搜索触发。
+- 代价是触发判定最多晚一帧（40 kSa/s 约 16 ms；1 kSa/s 约 640 ms），Holdoff 也只能按帧量化。
+  好处是数据边界仍由 Normal DMA 的“搬满 640 点”定义，不需要处理读写撕裂、覆盖检测与重启状态。
+- 如果以后要求“采样点级实时触发”或“无缝滚动”，需要改成 Circular + 环形缓冲 + 半传输/
+  全传输乒乓，重写 `ADC_Drv` 状态机；那是第二阶段，不在 F2 的 MVP 内。
+
+**三种模式**
+
+| 模式 | 未命中触发 | 命中触发 | 自动电平 |
+|---|---|---|---|
+| `AUTO` | 发布中间 320 点，自由滚动（`AUTO FREE`） | 发布锁定帧（`AUTO TRIG`），进入 Holdoff | 保留：先按用户电平找，找不到再取整帧中点重试 |
+| `NORMAL` | 不发布，保持上一帧（`NORMAL WAIT`） | 发布锁定帧（`NORMAL TRIG`），进入 Holdoff | 不做；严格使用菜单电平 |
+| `SINGLE` | 不发布，保持上一帧（`SINGLE ARMED`） | 发布一帧后 `running=0`、`single_done=1`（`SINGLE DONE`） | 不做；严格使用菜单电平 |
+
+补充规则：
+
+- `Trig edge = OFF` 时三种模式都按自由运行处理，SINGLE 也不会停；角标显示 `TRIG OFF`。
+- SINGLE 完成后采集任务不再启动新帧；主界面按 KEY4 调用 `App_ToggleRun()` 清除完成标志并重新武装。
+- 菜单里改 `Trig mode` / `Trig pre` / `Holdoff` 会调用 `App_TriggerRearm()`，只清完成/Holdoff/错误，
+  不改变当前的 RUN/HOLD 状态。
+- NORMAL/SINGLE 不自动改电平：这是有意的，避免“用户设了电平但设备偷偷改掉”；代价是默认 0 mV
+  遇到单极性信号时可能一直等待，需要手动把电平调到信号中点。
+
+**采集相位（内部状态机）**
+
+`acq_phase` 取 `HOLD / ARMED / WAIT / LOCKED / HOLDOFF / DONE / ERROR`：
+
+- `HOLD`：未运行，不采集；SINGLE 完成后若保持 `DONE` 则不覆盖。
+- `ARMED`：刚启动/刚重新武装，下一帧尚未判定。
+- `WAIT`：本帧已采完但未命中（或 Edge=OFF 的自由运行帧）。
+- `LOCKED`：本帧命中并已发布锁定窗。
+- `HOLDOFF`：已发布，正在等待 Holdoff 到期；到期后回到 `ARMED`。
+- `DONE`：SINGLE 已抓到一帧并停采。
+- `ERROR`：本帧采集失败（超时/OVR），不换算、不发布假帧；角标 `ACQ ERROR`。
+
+**动态预触发 P/Q**
+
+- 菜单 `Trig pre` 三档：`0% / 25% / 50%`，对应 `P = 0 / 80 / 160` 点；`Q = 320 − P`。
+- 一帧仍是 640 点：`P` 点预触发 + 320 点显示 + `Q` 点触发后。`P` 只改变窗口在 640 点里的位置，
+  不改变总长度和采样率。
+- 搜索区间：`k ∈ [max(P,1), 639−Q]`；默认 `P=160` 时就是 `[160,479]`，`P=0` 时下界为 1。
+- 重采样输出第 `i` 点取源下标 `a = index − P + i`，线性插值后触发点固定在第 `P` 列。
+- 绿色触发位置标记的 x 就是 `P`（0/80/160）；默认 50% 时在屏幕中线。
+- 发布帧里新增 `trig_x`，`WaveView_Data` 用 `trig_x_valid` 区分“这一帧有没有锁定位置”；
+  `APP_TRIG_X_INVALID = 0xFFFF` 表示不画。
+
+**Holdoff**
+
+- 菜单六档：`OFF / 20 / 50 / 100 / 200 / 500 ms`；内部用 `xTaskGetTickCount()` 的 1 ms 时基，
+  比较用有符号差值，避免 tick 回绕；`0` 表示关闭。
+- 命中并发布后记录 `holdoff_until = now + holdoff_ms`；在到期前即使再次命中也不发布，
+  相位进入 `HOLDOFF`，角标显示 `AUTO HOLD` / `NORMAL HOLD`。
+- 时间分辨率是采集任务周期（最快 20 ms），且慢时基一帧本身可能 640 ms；因此设 20/50 ms 时，
+  实际间隔由帧长决定，可能远大于设定值。这是帧式采集的固有限制，不是 Holdoff 没生效。
+- 采集失败与 Holdoff 互不掩盖：失败先置 `ERROR`，不发布；成功帧再按策略决定是否发布。
+
+**采集流程（`App_Scope_AcqStep`）**
+
+1. 未运行且不是 `DONE` → 相位置 `HOLD`，直接返回；SINGLE 完成后也直接返回。
+2. 取 `sps / pre / mode / edge` 快照；持有采集总线锁调用 `App_Capture()`。
+3. 采集失败 → 清错误标志、置 `ERROR`，返回 0（不发布上一帧冒充新帧）。
+4. 采集成功但运行状态、模式、边沿或预触发在采集期间变了 → 丢弃这一帧并重新武装（`ARMED` 或 `HOLD`）。
+5. 调 `App_TriggerPolicyStep()`：根据模式、是否命中、Holdoff 是否到期决定“发布/不发布”。
+6. 发布时对两路各做 `Measure_Analyze(320, win_start)`，再 `App_PublishFrame(..., trig_x)`；
+   不发布时保持上一帧和上一帧的 `seq`。
+
+**菜单与界面**
+
+- 菜单从 7 行扩到 10 行，一次显示 6 行；选中行移出窗口时整页滚动，标题右侧显示 `1-6/10` 这样的页码。
+- 行顺序：V/div、Time/div、Trig mode、Trig src、Trig edge、Trig level、Trig pre、Holdoff、Auto set、Cal。
+- 主界面 KEY4 改为 `App_ToggleRun()`：RUN→HOLD 清完成/Holdoff/错误；HOLD→RUN 清并重新武装。
+- 波形区左上角固定 74×10 角标，显示 10 种状态；触发位置用绿色 1 px 竖线 + 5 px 横线标记。
+- 角标每帧先清底色再写字，不置 `s_valid=0`，避免整片重画；触发标记位置变化时才擦旧/标脏。
+
+**资源与构建（Debug，2026-12-03）**
+
+- 构建：`cmake --build build/Debug`，0 错误、0 警告。
+- FLASH：73 084 B（text 72 928 + data 156），占 1 MB 的 6.97%；比 F2 前 70 092 B 增加 2 992 B。
+- RAM：59 704 B（bss 59 548 + data 156），占 128 KB 的 45.55%；比 F2 前 59 688 B 增加 16 B。
+- CCMRAM：0 B；DMA 缓冲仍在 SRAM。
+- 改动 5 个文件：`User/App/Inc/ScopeMenu.h`、`User/App/Src/App_Scope.c`、`User/App/Src/ScopeMenu.c`、
+  `User/View/Inc/ScopeView.h`、`User/View/Src/WaveView.c`；未改 `Core/`、`Drivers/`、`.ioc` 或根 CMakeLists。
+
+**已知限制**
+
+- 触发判定在整帧采完之后，SINGLE 可能比真实事件晚一帧才停；不会丢事件，但停采时刻晚。
+- Holdoff 最小约 20 ms（任务周期），且被慢时基的帧长吞掉；不能做微秒级重触发抑制。
+- NORMAL/SINGLE 不自动电平，默认 0 mV 下可能需要手动调电平。
+- NORMAL/SINGLE 未发布新帧时，上一帧的电平线和触发位置标记可能停留；以角标为准。
+- 菜单会盖住中线电平和波形中部；触发位置标记在波形区顶部，通常仍可见。
+- 尚未上板实测；所有结论仅来自 ARM 构建与静态审查。
+
+**上板验证顺序**
+
+1. 默认 AUTO/50%/Holdoff OFF，1 kHz 正弦：应稳定锁定，角标 `AUTO TRIG`，绿色标记在第 160 列。
+2. 切 NORMAL，把电平移到信号范围外：波形应保持上一帧，角标 `NORMAL WAIT`；调回范围内恢复 `NORMAL TRIG`。
+3. 切 SINGLE，给一个单次脉冲：应只更新一帧后停采，角标 `SINGLE DONE`；按 KEY4 后回到 `SINGLE ARMED`。
+4. `Trig pre` 依次设 0%/25%/50%：绿色标记应分别在第 0/80/160 列，波形窗口左/中/右移动。
+5. Holdoff 设 100 ms，触发频率高于 10 Hz：相邻发布帧的间隔应不小于 100 ms（实际多一帧）。
+6. 断开输入/制造采集超时：角标应变 `ACQ ERROR`，不应出现半帧或假波形；恢复后自动回到正常。

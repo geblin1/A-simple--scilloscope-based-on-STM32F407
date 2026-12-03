@@ -198,29 +198,41 @@ y_pixel = mid - round(volts / vdiv * 19)
 | **MENU** | 波形区改为覆盖式弹窗，状态栏与参数栏保留 | 行高 20 px，左侧项目名、右侧当前值，选中行红底 |
 | **EDIT** | （未实现，编码器直接改值） | — |
 
-> **实际实现（v3）与上表的差异**：当前用的是**覆盖在波形区中央的 220×170 小弹窗**（`ScopeMenu.c`），
-> 不是整页菜单，也没有 MENU/EDIT 两级状态——选中行用红底表示，编码器 1 移行、编码器 2 改值、
-> KEY2 返回。弹窗共 **7 行**（`V/div`、`Time/div`、`Trig src`、`Trig edge`、`Trig level`、
-> `Auto set`、`Cal`）：
+> **实际实现（v4，2026-12-03）与上表的差异**：当前用的是**覆盖在波形区中央的 220×170 小弹窗**
+> （`ScopeMenu.c`），不是整页菜单，也没有 MENU/EDIT 两级状态——选中行用红底表示，
+> 编码器 1 移行、编码器 2 改值、KEY2 返回。弹窗共 **10 行**（`V/div`、`Time/div`、
+> `Trig mode`、`Trig src`、`Trig edge`、`Trig level`、`Pre-trig`、`Holdoff`、
+> `Auto set`、`Cal`），一屏只显示 **6 行**，到边缘滚动；标题右侧显示窗口页码（如 `1-6/10`）。
 > **V/div 按当前通道分别设置**（10 月 23 日起两路独立；菜单行标签 `V/div C%u` 直接写出通道，
 > 数值处并列显示两路值如 `500m/2.0V`，状态栏也并列显示两个 V/div 与两个量程字母）；
-> `Auto set` 行显示 `KEY4`，按 KEY4 执行一次自动设置（逐显示通道选 V/div、按当前通道周期选 Time/div，见 §12）；
-> `Cal` 行显示当前要标定的通道，KEY4 启动两点标定（KEY1 在菜单任何一行都切当前通道）；
-> 触发开启时波形区额外画一条 2 亮 2 灭的**触发电平虚线**（灰 = 已锁定，红 = 未触发；
-> 因本面板 R/B 通道顺序相反，未触发色实际显示偏青/偏蓝，见 §7.3 的实测说明）。
+> `Trig mode` = `AUTO` / `NORMAL` / `SINGLE`；`Pre-trig` = `0%` / `25%` / `50%`
+> （0 / 80 / 160 点）；`Holdoff` = `OFF` / `20ms` / `50ms` / `100ms` / `200ms` / `500ms`；
+> `Auto set` 行显示 `KEY4`，按 KEY4 执行一次自动设置（逐显示通道选 V/div、按当前通道周期选
+> Time/div，见 §12；不改变触发模式/预触发/Holdoff）；
+> `Cal` 行显示当前要标定的通道，KEY4 启动两点标定（KEY1 在菜单任何一行都切当前通道）。
+> 触发开启时波形区额外画一条 2 亮 2 灭的**触发电平虚线**（灰 = 已锁定，红 = AUTO 未触发；
+> 因本面板 R/B 通道顺序相反，未触发色实际显示偏青/偏蓝，见 §7.3 的实测说明）；
+> 波形区顶部第 P 列另有 1 px 竖线 + 5 px 横线的**触发位置标记**，左上角固定 74×10 的
+> **模式角标**（`AUTO FREE` / `AUTO TRIG` / `NORMAL WAIT` / `NORMAL TRIG` /
+> `NORMAL HOLD` / `SINGLE ARMED` / `SINGLE DONE` / `HOLD` / `ACQ ERROR` / `TRIG OFF`）。
 > 完整按键说明见 `CONTROLS.md`。
 
-菜单项（实际实现的 7 行）：
+菜单项（实际实现的 10 行，一屏 6 行）：
 
 | 行 | 项目 | 可调值 |
 | :--- | :--- | :--- |
 | 1 | V/div | 100 / 200 / 500 / 1000 / 2000 / 5000 / 10000 mV（按**当前通道**，行内并列显示两路） |
 | 2 | Time/div | 20 µs ~ 100 ms，1-2-5 步进 |
-| 3 | Trig src | `CH1` / `CH2` |
-| 4 | Trig edge | `OFF` / `RISE` / `FALL` |
-| 5 | Trig level | ±5 格，步进 `触发通道 V/div ÷ 10` |
-| 6 | Auto set | `KEY4`（执行一次自动设置：逐显示通道选 V/div、按当前通道周期选 Time/div） |
-| 7 | Cal | `CH1` / `CH2`（KEY4 启动两点标定；KEY1 在菜单任何一行都切当前通道） |
+| 3 | Trig mode | `AUTO` / `NORMAL` / `SINGLE` |
+| 4 | Trig src | `CH1` / `CH2` |
+| 5 | Trig edge | `OFF` / `RISE` / `FALL` |
+| 6 | Trig level | ±5 格，步进 `触发通道 V/div ÷ 10` |
+| 7 | Pre-trig | `0%` / `25%` / `50%`（0 / 80 / 160 点） |
+| 8 | Holdoff | `OFF` / `20ms` / `50ms` / `100ms` / `200ms` / `500ms` |
+| 9 | Auto set | `KEY4`（执行一次自动设置：逐显示通道选 V/div、按当前通道周期选 Time/div） |
+| 10 | Cal | `CH1` / `CH2`（KEY4 启动两点标定；KEY1 在菜单任何一行都切当前通道） |
+
+窗口只显示 6 行，到边缘自动滚动；标题右侧的 `1-6/10` 会随窗口位置变化。
 
 ---
 
@@ -233,7 +245,7 @@ y_pixel = mid - round(volts / vdiv * 19)
 | KEY1（PE2） | 切换当前通道（参数栏测 CH1/CH2、同时切触发源、编码器1 也改调这一路的 V/div） | **任何一行**都切换当前通道（参数栏 + 触发源 + 编码器1 的 V/div + 标定目标） | — |
 | KEY2（PE3） | 进入 MENU | 返回 MAIN（取消） | 取消 |
 | KEY3（PE4） | 切换**显示模式**（双路 → 仅 CH1 → 仅 CH2 → FFT 频谱 循环） | 不响应 | — |
-| KEY4（PE5） | 运行 / 停止（RUN↔HOLD） | 选中 `Auto set` 行执行自动设置；选中 `Cal` 行启动两点标定 | — |
+| KEY4（PE5） | 运行 / 停止（RUN↔HOLD）；`SINGLE` 完成后重新武装 | 选中 `Auto set` 行执行自动设置；选中 `Cal` 行启动两点标定 | — |
 
 > **实际实现（v3）**：菜单打开时 **KEY2（返回）** 和两个编码器始终有效；KEY1 在菜单任何
 > 一行都有定义（切当前通道），KEY4 在 `Auto set`（执行自动设置）/ `Cal`（启动标定）
@@ -250,8 +262,8 @@ y_pixel = mid - round(volts / vdiv * 19)
 
 | 编码器 | MAIN 界面 | MENU 界面 | EDIT 界面 |
 | :--- | :--- | :--- | :--- |
-| 编码器1（PC6/PC7 = TIM8） | 调**当前通道的 V/div**（两路独立，状态栏并列显示两个值） | 上下移动光标（7 行循环） | **改当前项的值** |
-| 编码器2（PB6/PB7 = TIM4） | 调 **Time/div** | 改选中行的值（V/div、Time/div、触发项；`Auto set` / `Cal` 行不改值） | — |
+| 编码器1（PC6/PC7 = TIM8） | 调**当前通道的 V/div**（两路独立，状态栏并列显示两个值） | 上下移动光标（10 行，6 行可见滚动） | **改当前项的值** |
+| 编码器2（PB6/PB7 = TIM4） | 调 **Time/div** | 改选中行的值（V/div、Time/div、Trig mode/src/edge/level、Pre-trig、Holdoff；`Auto set` / `Cal` 行不改值） | — |
 
 > **实际实现**：`User/BSP/Src/EncoderDrv.c` 已用 TIM8（编码器1，PC6/PC7）与 TIM4
 > （编码器2，PB6/PB7）的硬件编码器模式 x4 计数；`EncoderDrv_ReadDelta(ENCODER_DRV_1/2)`
@@ -401,15 +413,16 @@ ST7789 的 MADCTL 决定方向。横屏 320×240 与常见代码写法：
 | 上电 | — | 全屏填充背景 → 状态栏/参数栏/网格 → 显示 `PRESS KEY4 TO RUN` | `Lcd_Init` + `App_Scope` |
 | 运行中 | 旋转编码器1 | 状态栏中该通道的 V/div 变化，该路波形纵向缩放（两路各自独立，状态栏并列显示两个值） | `EncoderDrv` + `App_Scope` + `WaveView` |
 | 运行中 | 旋转编码器2 | 状态栏 Time/div 变化，采样率随之改变 | `EncoderDrv` + `ADC_Drv_SetSampleRate` |
-| 运行中 | KEY4 | `RUN` ↔ `HOLD`，停止采集冻结波形 | `Key` + `App_Scope` |
+| 运行中 | KEY4 | `RUN` ↔ `HOLD`，停止采集冻结波形；`SINGLE` 命中后自动停，按 KEY4 重新武装 | `Key` + `App_Scope` |
 | 运行中 | KEY3 | 显示模式循环：双路 → 仅 CH1 → 仅 CH2 → FFT 频谱（频谱看当前通道） | `Key` + `WaveView` + `Fft` |
 | 运行中 | KEY1 | 切换当前通道：参数栏测量 + 触发源 + 编码器1 的 V/div（+ 标定目标）一起切 | `Key` + `App_Scope` + `StatusBar` |
 | 运行中 | KEY2 | 进入 MENU（弹出 220×170 设置菜单） | `Key` + `ScopeMenu` |
-| MENU | 编码器1 | 光标在 7 行间循环移动 | `ScopeMenu` |
-| MENU | 编码器2 | 改当前行的值（V/div 改当前通道、Time/div、Trig src/edge/level） | `ScopeMenu` + `App_Scope` |
-| MENU | KEY4（`Auto set` 行） | 执行一次自动设置：逐显示通道选 V/div、按当前通道周期选 Time/div，并在随后 1~2 帧继续收敛 | `App_Scope`（`App_AutoSetup`） |
+| MENU | 编码器1 | 光标在 10 行间移动，一屏 6 行、到边缘滚动 | `ScopeMenu` |
+| MENU | 编码器2 | 改当前行的值（V/div 改当前通道、Time/div、Trig mode/src/edge/level、Pre-trig、Holdoff） | `ScopeMenu` + `App_Scope` |
+| MENU | KEY4（`Auto set` 行） | 执行一次自动设置：逐显示通道选 V/div、按当前通道周期选 Time/div，并在随后 1~2 帧继续收敛；不改变触发模式/预触发/Holdoff | `App_Scope`（`App_AutoSetup`） |
 | MENU | KEY1（任何行） | 切换当前通道（参数栏 + 触发源 + 编码器1 的 V/div + 标定目标） | `ScopeMenu` + `App_Scope` |
 | MENU | KEY4（`Cal` 行） | 启动两点标定 | `ScopeMenu` + `App_Scope` |
+| MENU | 改 `Trig mode` / `Pre-trig` / `Holdoff` | 模式角标与触发位置标记更新；按新模式重新武装 | `ScopeMenu` + `App_Scope` + `WaveView` |
 | MENU | KEY2 | 返回 MAIN（关闭菜单） | `ScopeMenu` |
 | 标定 | KEY1 / KEY4 / KEY2 | 换通道重来 / 采当前点（GND → 3.3 V）/ 取消 | `App_Scope` + `Frontend` |
 | 任意 | 1 ms 定时中断 | PC8 每 500 ms 翻转（RUN / HOLD 相同） | `LED` |
@@ -422,4 +435,9 @@ ST7789 的 MADCTL 决定方向。横屏 320×240 与常见代码写法：
 > 状态栏 V/div 位置显示 `FFT`、Time 位置显示"频率/格"；参数栏仍是时域测量值。
 > 频谱复用 WaveView 的增量刷新（合成为 320 点假波形，vdiv 固定 1900），
 > 所以切换显示模式不需要整屏重画。
-> 菜单尺寸 220×170、7 行；`Auto set` 是 10 月 23 日新增的 AUTO 自动量程/时基入口。
+> 菜单尺寸 220×170、10 行（一屏 6 行）；`Auto set` 是 10 月 23 日新增的 AUTO 自动量程/时基入口。
+>
+> **实际实现（12 月 3 日，F2）**：新增 `Trig mode`（`AUTO` / `NORMAL` / `SINGLE`）、
+> `Pre-trig`（0% / 25% / 50%）与 `Holdoff`（OFF / 20 / 50 / 100 / 200 / 500 ms）三行；
+> `SINGLE` 命中一帧后停止采集并保持，主界面 KEY4 重新武装。波形区顶部新增触发位置标记，
+> 左上角新增模式角标（角标固定 74×10，不参与行指纹）。

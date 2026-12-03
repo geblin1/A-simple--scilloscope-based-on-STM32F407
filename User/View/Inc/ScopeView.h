@@ -90,6 +90,7 @@ typedef struct
     uint8_t  range2;        /* CH2 前端量程：0 = 大量程(W)，1 = 小量程(S) */
     uint8_t  running;       /* 1 = RUN，0 = HOLD */
     uint8_t  rate_limited;  /* 1 = 采样率被硬件上限钳位，显示 LIMIT */
+    uint8_t  setting_pending; /* 1 = 有新时基待生效，显示 PEND */
     uint8_t  fft;           /* 1 = 频谱显示：V/div 位置显示 FFT，Time 位置改频率/格 */
 } StatusBar_Info;
 
@@ -126,6 +127,8 @@ typedef struct
     uint8_t         show2;
     int32_t         trig_mv;    /* 触发电平（mV）；trig_state = 0 时不画 */
     uint8_t         trig_state; /* 0 = 触发关闭，1 = 已锁定，2 = 未找到触发点 */
+    uint16_t        trig_x;     /* 触发点显示横坐标 0..319；trig_x_valid=0 时无效 */
+    uint8_t         trig_x_valid; /* 1 = 画顶部触发位置标记 */
 } WaveView_Data;
 
 /* ================================================================== */
@@ -174,8 +177,18 @@ void WaveView_DrawMessage(const char *text);
 
 /**
   * @brief  在波形区左上角画一行小字（用于 HOLD/触发等角标）
+  * @note   固定 74x10 区域，先铺背景再画字；不置 s_valid=0。
   */
 void WaveView_DrawBadge(const char *text, uint16_t fg);
+
+/**
+  * @brief  画/清触发位置标记（顶部 1 px 竖线 + 5 px 横线）
+  * @param  x     0..319；valid=0 时忽略
+  * @param  valid 1 = 画，0 = 清掉上一次标记
+  * @note   位置/有效位变化时先清旧标记并作废屏幕缓存，下一帧整片重画；
+  *         有效标记每帧补画一次，避免整片重画把标记擦掉。
+  */
+void WaveView_DrawTriggerPos(uint16_t x, uint8_t valid);
 
 #ifdef __cplusplus
 }

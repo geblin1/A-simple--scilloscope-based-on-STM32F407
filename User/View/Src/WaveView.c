@@ -27,6 +27,16 @@
 
 #define WAVE_DIRTY_BYTES    ((VIEW_WAVE_H + 7U) / 8U)
 
+/* 触发位置标记：顶部 1 px 竖线 + 底部一行 5 px 横线 */
+#define WAVE_TRIG_MARK_H    9U
+#define WAVE_TRIG_MARK_W    5U
+
+/* 角标固定区域：x=5..78，避开预触发 0/80/160 三个标记位置 */
+#define WAVE_BADGE_X        5U
+#define WAVE_BADGE_Y        ((uint16_t)(VIEW_WAVE_Y + 3U))
+#define WAVE_BADGE_W        74U
+#define WAVE_BADGE_H        10U
+
 /* ---------------- 增量刷新状态 ---------------- */
 static uint16_t s_row_normal[VIEW_W];             /* 普通行模板（背景 + 竖向网格线） */
 static uint16_t s_row_buf[VIEW_W];                /* 行合成缓冲 */
@@ -40,6 +50,9 @@ static uint8_t  s_row_ready;                      /* 行模板是否已生成 */
 static uint8_t  s_valid;                          /* 1 = 屏幕与 s_prev_y 一致 */
 static int16_t  s_prev_trig_y;                    /* 上一帧触发电平线所在行（trig_state=0 时无效） */
 static uint8_t  s_prev_trig_state;
+
+static uint16_t s_trigpos_x;                       /* 上次画的触发位置 */
+static uint8_t  s_trigpos_valid;                   /* 上次是否真的画了标记 */
 
 /* ---------------- 坐标换算 ---------------- */
 static int16_t Wave_ClampY(int32_t y)
@@ -517,8 +530,63 @@ void WaveView_DrawBadge(const char *text, uint16_t fg)
     {
         return;
     }
-    (void)Lcd_DrawString(4U, (uint16_t)(VIEW_WAVE_Y + 3U), text, FONT_SMALL,
-                         fg, VIEW_COLOR_BG);
 
-    s_valid = 0U;
+    /* 固定区域先铺背景：文本变短时不会留下上一句的尾巴。
+       不置 s_valid=0：角标每帧重画，不能让整片波形跟着重画。 */
+    Lcd_FillRect(WAVE_BADGE_X, WAVE_BADGE_Y, WAVE_BADGE_W, WAVE_BADGE_H,
+                 VIEW_COLOR_BG);
+    (void)Lcd_DrawString(WAVE_BADGE_X, WAVE_BADGE_Y, text, FONT_SMALL,
+                         fg, VIEW_COLOR_BG);
+}
+
+/* 清掉旧标记：只动 5x9 像素；下一帧 WaveView_DrawTrace 会因 s_valid=0
+   整片重画，把网格/波形补回来，避免增量刷新留下空白块。 */
+static void Wave_ClearTriggerMark(uint16_t x)
+{
+    uint16_t w = WAVE_TRIG_MARK_W;
+
+    if (x >= VIEW_W)
+    {
+        return;
+    }
+    if (((uint32_t)x + (uint32_t)w) > VIEW_W)
+    {
+        w = (uint16_t)(VIEW_W - x);
+    }
+    /* 竖线在 x，横线从 x 向右 5 px；清 x..x+4 才能盖住整个旧标记。 */
+    Lcd_FillRect(x, VIEW_WAVE_Y, w, WAVE_TRIG_MARK_H, VIEW_COLOR_BG);
+}
+
+void WaveView_DrawTriggerPos(uint16_t x, uint8_t valid)
+{
+    uint8_t  now_valid = ((valid != 0U) && (x < VIEW_W)) ? 1U : 0U;
+    uint8_t  changed   = 0U;
+    uint16_t w;
+
+    if ((now_valid != s_trigpos_valid) ||
+        ((now_valid != 0U) && (x != s_trigpos_x)))
+    {
+        changed = 1U;
+    }
+
+    /* 位置变了才需要清旧标记；但新标记每帧都要补画一次：
+       WaveView_DrawTrace 可能因 invalidate 整片重画，把上一帧的标记一起擦掉。 */
+    if ((changed != 0U) && (s_trigpos_valid != 0U))
+    {
+        Wave_ClearTriggerMark(s_trigpos_x);
+        WaveView_Invalidate();
+    }
+
+    if (now_valid != 0U)
+    {
+        (void)Lcd_DrawVLine(x, VIEW_WAVE_Y, WAVE_TRIG_MARK_H, VIEW_COLOR_RUN);
+        w = (uint16_t)(((uint32_t)x + WAVE_TRIG_MARK_W <= VIEW_W)
+                           ? WAVE_TRIG_MARK_W
+                           : (VIEW_W - x));
+        (void)Lcd_DrawHLine(x, (uint16_t)(VIEW_WAVE_Y + WAVE_TRIG_MARK_H - 1U),
+                            w, VIEW_COLOR_RUN);
+    }
+
+    s_trigpos_x     = x;
+    s_trigpos_valid = now_valid;
 }

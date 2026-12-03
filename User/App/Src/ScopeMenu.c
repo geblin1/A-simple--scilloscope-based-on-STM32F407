@@ -2,18 +2,18 @@
   * @file    ScopeMenu.c
   * @brief   设置菜单绘制实现
   *
-  * 弹窗尺寸：220 x 170，居中覆盖在波形区。V/div 按“当前通道”分别设置，
-  * 行内同时显示两路的值（斜杠前是 CH1、斜杠后是 CH2）；随后四项是触发设置，
-  * 再下面一行是自动设置，最后一行是前端标定：
+  * 弹窗尺寸：220 x 170，居中覆盖在波形区。菜单共 10 行，一次显示 6 行，
+  * 选中行移出窗口时整页滚动；标题右侧显示当前页，例如 "1-6/10"。
+  * V/div 按“当前通道”分别设置，行内同时显示两路的值（斜杠前是 CH1、
+  * 斜杠后是 CH2）；随后是触发模式/源/边沿/电平、预触发、Holdoff，
+  * 再下面是自动设置，最后一行是前端标定：
   *   +--------------------------------------+
-  *   | SETTINGS                             |
+  *   | SETTINGS                       1-6/10|
   *   | V/div C1             500m/2.0V       |  <- 选中行红底
   *   | Time/div             1.00ms          |
+  *   | Trig mode            AUTO            |
   *   | Trig src             CH1             |
   *   | Trig edge            RISE            |
-  *   | Trig level           +0mV            |
-  *   | Auto set             KEY4            |
-  *   | Cal                  CH1             |
   *   +--------------------------------------+
   *
   * 触发边沿显示 OFF / RISE / FALL 三个状态；电平带符号显示，
@@ -106,34 +106,114 @@ static void Menu_FormatLevel(int32_t mv, char *buf, size_t n)
     }
 }
 
+/* 当前选中行对应的首个可见行：前 6 行不滚动，之后一次下移一行 */
+static uint8_t Menu_FirstVisible(uint8_t sel)
+{
+    uint8_t first;
+
+    if (sel < SCOPE_MENU_VISIBLE_ROWS)
+    {
+        return 0U;
+    }
+
+    first = (uint8_t)(sel - (SCOPE_MENU_VISIBLE_ROWS - 1U));
+    if (first > (uint8_t)(SCOPE_MENU_ROWS - SCOPE_MENU_VISIBLE_ROWS))
+    {
+        first = (uint8_t)(SCOPE_MENU_ROWS - SCOPE_MENU_VISIBLE_ROWS);
+    }
+    return first;
+}
+
+/* "AUTO" / "NORMAL" / "SINGLE" */
+static void Menu_FormatMode(uint8_t mode, char *buf, size_t n)
+{
+    const char *s = "AUTO";
+
+    if (mode == 1U)
+    {
+        s = "NORMAL";
+    }
+    else if (mode == 2U)
+    {
+        s = "SINGLE";
+    }
+    (void)snprintf(buf, n, "%s", s);
+}
+
+/* "0%" / "25%" / "50%" */
+static void Menu_FormatPre(uint8_t pre, char *buf, size_t n)
+{
+    (void)snprintf(buf, n, "%u%%", (unsigned)pre);
+}
+
+/* "OFF" / "20ms" / "500ms" */
+static void Menu_FormatHoldoff(uint16_t ms, char *buf, size_t n)
+{
+    if (ms == 0U)
+    {
+        (void)snprintf(buf, n, "OFF");
+    }
+    else
+    {
+        (void)snprintf(buf, n, "%ums", (unsigned)ms);
+    }
+}
+
 void ScopeMenu_Draw(const ScopeMenu_Info *info)
 {
     char     text[20];
     char     value[16];
-    uint16_t i;
+    char     page[12];
+    uint16_t v;
     uint16_t y;
+    uint8_t  first;
+    uint8_t  row;
+    uint8_t  sel;
 
     if (info == 0)
     {
         return;
     }
 
+    sel = info->sel;
+    if (sel >= SCOPE_MENU_ROWS)
+    {
+        sel = (uint8_t)(SCOPE_MENU_ROWS - 1U);
+    }
+    first = Menu_FirstVisible(sel);
+
     /* 弹窗底板与边框 */
     Lcd_FillRect(MENU_X, MENU_Y, MENU_W, MENU_H, VIEW_COLOR_BAR_BG);
     Lcd_DrawRect(MENU_X, MENU_Y, MENU_W, MENU_H, VIEW_COLOR_SELECT);
 
-    /* 标题 */
+    /* 标题与页码：例如 "1-6/10" */
     (void)Lcd_DrawString((uint16_t)(MENU_X + MENU_PAD), MENU_TITLE_Y, "SETTINGS",
                          FONT_SMALL, VIEW_COLOR_SELECT, VIEW_COLOR_BAR_BG);
+    (void)snprintf(page, sizeof(page), "%u-%u/%u",
+                   (unsigned)(first + 1U),
+                   (unsigned)(first + SCOPE_MENU_VISIBLE_ROWS),
+                   (unsigned)SCOPE_MENU_ROWS);
+    (void)Lcd_DrawString((uint16_t)(MENU_X + MENU_W - MENU_PAD -
+                                    Lcd_TextWidth(FONT_SMALL, page)),
+                         MENU_TITLE_Y, page, FONT_SMALL,
+                         VIEW_COLOR_LABEL, VIEW_COLOR_BAR_BG);
 
-    for (i = 0U; i < SCOPE_MENU_ROWS; i++)
+    for (v = 0U; v < SCOPE_MENU_VISIBLE_ROWS; v++)
     {
-        uint16_t bg = (i == info->sel) ? VIEW_COLOR_SELECT : VIEW_COLOR_BAR_BG;
-        uint16_t fg = (i == info->sel) ? VIEW_COLOR_BAR_BG : VIEW_COLOR_TEXT;
+        uint16_t bg;
+        uint16_t fg;
 
-        y = MENU_ROW_Y(i);
+        row = (uint8_t)(first + v);
+        if (row >= SCOPE_MENU_ROWS)
+        {
+            break;
+        }
 
-        switch (i)
+        bg = (row == sel) ? VIEW_COLOR_SELECT : VIEW_COLOR_BAR_BG;
+        fg = (row == sel) ? VIEW_COLOR_BAR_BG : VIEW_COLOR_TEXT;
+        y  = MENU_ROW_Y(v);
+
+        switch (row)
         {
             case SCOPE_MENU_ROW_VDIV:
             {
@@ -153,6 +233,11 @@ void ScopeMenu_Draw(const ScopeMenu_Info *info)
                 Menu_FormatTdiv(info->tdiv_us, value, sizeof(value));
                 break;
 
+            case SCOPE_MENU_ROW_TRIG_MODE:
+                (void)snprintf(text, sizeof(text), "Trig mode");
+                Menu_FormatMode(info->trig_mode, value, sizeof(value));
+                break;
+
             case SCOPE_MENU_ROW_TRIG_SRC:
                 (void)snprintf(text, sizeof(text), "Trig src");
                 (void)snprintf(value, sizeof(value), "CH%u",
@@ -167,6 +252,16 @@ void ScopeMenu_Draw(const ScopeMenu_Info *info)
             case SCOPE_MENU_ROW_TRIG_LEVEL:
                 (void)snprintf(text, sizeof(text), "Trig level");
                 Menu_FormatLevel(info->trig_level_mv, value, sizeof(value));
+                break;
+
+            case SCOPE_MENU_ROW_PRE:
+                (void)snprintf(text, sizeof(text), "Pre-trig");
+                Menu_FormatPre(info->trig_pre, value, sizeof(value));
+                break;
+
+            case SCOPE_MENU_ROW_HOLDOFF:
+                (void)snprintf(text, sizeof(text), "Holdoff");
+                Menu_FormatHoldoff(info->holdoff_ms, value, sizeof(value));
                 break;
 
             case SCOPE_MENU_ROW_AUTO:

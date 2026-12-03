@@ -27,6 +27,7 @@
 #define STATUS_X_MODE   210U
 #define STATUS_X_RUN    238U
 #define STATUS_X_LIMIT  260U
+#define STATUS_X_PEND   292U
 
 /* 两路 V/div 并排时的紧凑格式："500m" / "1.0V" / "10V"。
    最长 4 个字符（24 px），两个值放得进 CH 与采样率之间的 58 px。 */
@@ -205,5 +206,12 @@ void StatusBar_Draw(const StatusBar_Info *info)
     {
         (void)Lcd_DrawString(STATUS_X_LIMIT, STATUS_TEXT_Y, "LIMIT", FONT_SMALL,
                              VIEW_COLOR_SELECT, VIEW_COLOR_BAR_BG);
+    }
+
+    /* 待生效时基提示：状态栏仍显示当前帧的时基/采样率，菜单里是新值 */
+    if (info->setting_pending != 0U)
+    {
+        (void)Lcd_DrawString(STATUS_X_PEND, STATUS_TEXT_Y, "PEND", FONT_SMALL,
+                             VIEW_COLOR_HOLD, VIEW_COLOR_BAR_BG);
     }
 }

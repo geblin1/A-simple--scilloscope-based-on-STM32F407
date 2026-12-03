@@ -16,21 +16,28 @@
 extern "C" {
 #endif
 
-#define SCOPE_MENU_ROWS           7U
+#define SCOPE_MENU_ROWS           10U
+#define SCOPE_MENU_VISIBLE_ROWS   6U   /* 弹窗内同时显示 6 行，其余滚动 */
 #define SCOPE_MENU_ROW_VDIV       0U
 #define SCOPE_MENU_ROW_TIM        1U
-#define SCOPE_MENU_ROW_TRIG_SRC   2U
-#define SCOPE_MENU_ROW_TRIG_EDGE  3U
-#define SCOPE_MENU_ROW_TRIG_LEVEL 4U
-#define SCOPE_MENU_ROW_AUTO       5U   /* AUTO：KEY4 自动选 V/div 与 Time/div */
-#define SCOPE_MENU_ROW_CAL        6U   /* 前端标定：KEY1 选通道、KEY4 开始 */
+#define SCOPE_MENU_ROW_TRIG_MODE  2U   /* AUTO / NORMAL / SINGLE */
+#define SCOPE_MENU_ROW_TRIG_SRC   3U
+#define SCOPE_MENU_ROW_TRIG_EDGE  4U
+#define SCOPE_MENU_ROW_TRIG_LEVEL 5U
+#define SCOPE_MENU_ROW_PRE        6U   /* 预触发：0% / 25% / 50% */
+#define SCOPE_MENU_ROW_HOLDOFF    7U   /* 0 / 20 / 50 / 100 / 200 / 500 ms */
+#define SCOPE_MENU_ROW_AUTO       8U   /* AUTO：KEY4 自动选 V/div 与 Time/div */
+#define SCOPE_MENU_ROW_CAL        9U   /* 前端标定：KEY1 选通道、KEY4 开始 */
 
 typedef struct
 {
-    uint8_t      sel;          /* 当前选中行 0~6 */
+    uint8_t      sel;          /* 当前选中行 0~9 */
     uint16_t     vdiv_mv1;     /* CH1 的垂直档位 */
     uint16_t     vdiv_mv2;     /* CH2 的垂直档位（两路可以不同） */
     uint32_t     tdiv_us;      /* Time/div */
+    uint8_t      trig_mode;    /* 0 = AUTO，1 = NORMAL，2 = SINGLE */
+    uint8_t      trig_pre;     /* 预触发百分比：0 / 25 / 50 */
+    uint16_t     holdoff_ms;   /* Holdoff：0 表示关闭 */
     uint8_t      trig_src;     /* 触发通道：1 = CH1，2 = CH2 */
     Trigger_Edge trig_edge;    /* 触发边沿：关 / 上升 / 下降 */
     int32_t      trig_level_mv;/* 触发电平（mV，带符号） */
