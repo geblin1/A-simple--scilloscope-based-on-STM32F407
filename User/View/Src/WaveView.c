@@ -54,6 +54,12 @@ static uint8_t  s_prev_trig_state;
 static uint16_t s_trigpos_x;                       /* 上次画的触发位置 */
 static uint8_t  s_trigpos_valid;                   /* 上次是否真的画了标记 */
 
+/* ---------------- 光标层状态 ---------------- */
+/* s_cursor 是本帧要合成进去的光标；s_cursor_prev 是屏幕上已经画着的那一份。
+   两者不同时把受影响的行标脏，下一帧行合成时再把光标叠上去。 */
+static WaveView_Cursor s_cursor;
+static WaveView_Cursor s_cursor_prev;
+
 /* ---------------- 坐标换算 ---------------- */
 static int16_t Wave_ClampY(int32_t y)
 {
@@ -184,6 +190,40 @@ static void Wave_DirtyRange(int32_t lo, int32_t hi)
     }
 }
 
+/* 光标层变化后把受影响的行标脏。
+   竖光标牵动整列（位置或选中色都会让整列像素变），横光标只动它所在的行。 */
+static void Wave_MarkCursorChange(void)
+{
+    uint8_t any = ((s_cursor.enabled != 0U) || (s_cursor_prev.enabled != 0U)) ? 1U : 0U;
+
+    if (s_cursor.enabled != s_cursor_prev.enabled)
+    {
+        Wave_DirtyAll();          /* 进入/退出光标模式：整片重画 */
+        return;
+    }
+    if (any == 0U)
+    {
+        return;
+    }
+
+    if ((s_cursor.sel != s_cursor_prev.sel) ||
+        (s_cursor.x1 != s_cursor_prev.x1) ||
+        (s_cursor.x2 != s_cursor_prev.x2))
+    {
+        Wave_DirtyAll();          /* 竖光标跨所有行，选中色变化也是整列 */
+        return;
+    }
+
+    Wave_DirtyRange((int32_t)VIEW_WAVE_Y + (int32_t)s_cursor_prev.y1,
+                    (int32_t)VIEW_WAVE_Y + (int32_t)s_cursor_prev.y1);
+    Wave_DirtyRange((int32_t)VIEW_WAVE_Y + (int32_t)s_cursor_prev.y2,
+                    (int32_t)VIEW_WAVE_Y + (int32_t)s_cursor_prev.y2);
+    Wave_DirtyRange((int32_t)VIEW_WAVE_Y + (int32_t)s_cursor.y1,
+                    (int32_t)VIEW_WAVE_Y + (int32_t)s_cursor.y1);
+    Wave_DirtyRange((int32_t)VIEW_WAVE_Y + (int32_t)s_cursor.y2,
+                    (int32_t)VIEW_WAVE_Y + (int32_t)s_cursor.y2);
+}
+
 /* ---------------- 网格（整片） ---------------- */
 void WaveView_DrawGrid(void)
 {
@@ -215,6 +255,46 @@ void WaveView_DrawGrid(void)
 
     /* 屏幕上现在只有网格，没有任何曲线 */
     s_valid = 0U;
+}
+
+void WaveView_SetCursors(const WaveView_Cursor *cursor)
+{
+    WaveView_Cursor now;
+
+    if (cursor != 0)
+    {
+        now = *cursor;
+        if (now.enabled != 0U)
+        {
+            /* 越界值钳到屏幕内，避免合成时丢索引 */
+            if (now.sel > 3U)
+            {
+                now.sel = 3U;
+            }
+            if (now.x1 >= VIEW_W)
+            {
+                now.x1 = (uint16_t)(VIEW_W - 1U);
+            }
+            if (now.x2 >= VIEW_W)
+            {
+                now.x2 = (uint16_t)(VIEW_W - 1U);
+            }
+            if (now.y1 >= VIEW_WAVE_H)
+            {
+                now.y1 = (uint16_t)(VIEW_WAVE_H - 1U);
+            }
+            if (now.y2 >= VIEW_WAVE_H)
+            {
+                now.y2 = (uint16_t)(VIEW_WAVE_H - 1U);
+            }
+        }
+    }
+    else
+    {
+        (void)memset(&now, 0, sizeof(now));
+    }
+
+    s_cursor = now;
 }
 
 void WaveView_Invalidate(void)
@@ -325,6 +405,44 @@ static void Wave_OverlayTrigger(uint16_t *buf, uint8_t state)
     }
 }
 
+/* 把光标叠加到行缓冲上。
+   横光标整行覆盖、竖光标整列覆盖；同走向同色：横线绿、竖线品红。
+   选中项由参数栏 SEL 字段指示，曲线区不再用颜色区分选中。
+   先横后竖：两线交叉时竖线压在上面，保证竖线始终可见。 */
+static void Wave_OverlayCursor(uint16_t *buf, uint16_t row)
+{
+    uint16_t x;
+
+    if (s_cursor.enabled == 0U)
+    {
+        return;
+    }
+
+    if (row == s_cursor.y1)
+    {
+        for (x = 0U; x < VIEW_W; x++)
+        {
+            buf[x] = VIEW_COLOR_CURSOR_H;
+        }
+    }
+    if ((row == s_cursor.y2) && (s_cursor.y2 != s_cursor.y1))
+    {
+        for (x = 0U; x < VIEW_W; x++)
+        {
+            buf[x] = VIEW_COLOR_CURSOR_H;
+        }
+    }
+
+    if (s_cursor.x1 < VIEW_W)
+    {
+        buf[s_cursor.x1] = VIEW_COLOR_CURSOR_V;
+    }
+    if ((s_cursor.x2 < VIEW_W) && (s_cursor.x2 != s_cursor.x1))
+    {
+        buf[s_cursor.x2] = VIEW_COLOR_CURSOR_V;
+    }
+}
+
 /* 行内容指纹（FNV-1a）。用来跳过"标脏了但合成后其实没变"的行——
    矩形波、稳定波形的大部分行都属于这种情况，能再省一大截 SPI 流量。
    32 位哈希碰撞概率极低，万一撞上也只是那一行晚一帧刷新，看不出来。 */
@@ -389,6 +507,9 @@ static void Wave_FlushRows(uint16_t count, uint8_t show1, uint8_t show2,
         {
             Wave_OverlayTrigger(s_row_buf, trig_state);
         }
+
+        /* 光标画在最上层：测量参考线不能被曲线或触发标记盖住 */
+        Wave_OverlayCursor(s_row_buf, row);
 
         /* 合成结果与屏幕上已有的完全一样就不用再发一遍 */
         hash = Wave_HashRow(s_row_buf);
@@ -488,6 +609,8 @@ void WaveView_DrawTrace(const WaveView_Data *data)
         {
             Wave_DirtyRange(trig_y, trig_y);
         }
+
+        Wave_MarkCursorChange();
     }
 
     /* 3. 合成脏行并推送 */
@@ -498,6 +621,7 @@ void WaveView_DrawTrace(const WaveView_Data *data)
     (void)memcpy(s_prev_y2, s_cur_y2, (size_t)count * sizeof(s_prev_y2[0]));
     s_prev_trig_y     = trig_y;
     s_prev_trig_state = trig_state;
+    s_cursor_prev     = s_cursor;
     s_valid = 1U;
 }
 

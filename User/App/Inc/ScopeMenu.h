@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define SCOPE_MENU_ROWS           10U
+#define SCOPE_MENU_ROWS           11U
 #define SCOPE_MENU_VISIBLE_ROWS   6U   /* 弹窗内同时显示 6 行，其余滚动 */
 #define SCOPE_MENU_ROW_VDIV       0U
 #define SCOPE_MENU_ROW_TIM        1U
@@ -27,11 +27,12 @@ extern "C" {
 #define SCOPE_MENU_ROW_PRE        6U   /* 预触发：0% / 25% / 50% */
 #define SCOPE_MENU_ROW_HOLDOFF    7U   /* 0 / 20 / 50 / 100 / 200 / 500 ms */
 #define SCOPE_MENU_ROW_AUTO       8U   /* AUTO：KEY4 自动选 V/div 与 Time/div */
-#define SCOPE_MENU_ROW_CAL        9U   /* 前端标定：KEY1 选通道、KEY4 开始 */
+#define SCOPE_MENU_ROW_CURSORS    9U   /* 光标：KEY4 进入光标测量模式 */
+#define SCOPE_MENU_ROW_CAL        10U  /* 前端标定：KEY1 选通道、KEY4 开始 */
 
 typedef struct
 {
-    uint8_t      sel;          /* 当前选中行 0~9 */
+    uint8_t      sel;          /* 当前选中行 0~10 */
     uint16_t     vdiv_mv1;     /* CH1 的垂直档位 */
     uint16_t     vdiv_mv2;     /* CH2 的垂直档位（两路可以不同） */
     uint32_t     tdiv_us;      /* Time/div */

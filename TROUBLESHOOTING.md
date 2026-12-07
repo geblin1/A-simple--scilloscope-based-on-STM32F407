@@ -1364,10 +1364,10 @@ Core/
       如果哪天 CubeMX 改了 DMA 句柄名，这里要同步改。
 - [x] ~~ADC 驱动的 FreeRTOS 适配~~：驱动内部按 `xTaskGetSchedulerState()` 自动分支，
       不再需要编译开关。当前（含 640 点触发采集、调度修复、逐通道标定、标定分母修复、
-      FFT 频谱、分通道 V/div 与 F2 触发模式）实测
-      **RAM 59 704 B (45.55 %)**、**FLASH 73 084 B (6.97 %)**；其中 `ucHeap` 32 KB、
-      三个任务实占约 6.5 KB，触发功能的 640 点缓冲另占约 3.8 KB。F2 相对上一版
-      +2 992 B FLASH / +16 B RAM（详见 §15.9、§15.14）。
+      FFT 频谱、分通道 V/div、F2 触发模式与 F3 光标/自动测量）实测
+      **RAM 59 928 B (45.72 %)**、**FLASH 78 036 B (7.44 %)**；其中 `ucHeap` 32 KB、
+      三个任务实占约 6.5 KB，触发功能的 640 点缓冲另占约 3.8 KB。F3 相对 F2
+      +4 952 B FLASH / +224 B RAM（详见 §15.9、§15.15）。
 - [ ] 若要继续压 RAM：`configTOTAL_HEAP_SIZE` 可从 32 KB 降到 16 KB（当前余量充足），
       但会让"堆不足"从不可能变成需要留意，建议先跑一段时间看 `g_monHeapFree` 再定。
 - [ ] 采样率上限受 ADC 采样时间限制：3 cycles 采样 + 12 cycles 转换 = 15 cycles @21 MHz
@@ -1444,7 +1444,8 @@ main.c:158:5: error: implicit declaration of function 'App_Scope_Loop'
 > **RAM 56 088 B / FLASH 65 380 B（6.24 %）**；加入 FFT 频谱后为
 > **RAM 59 680 B / FLASH 69 660 B（6.64 %）**；再加入分通道 V/div 后为
 > **RAM 59 688 B / FLASH 70 088 B（6.68 %）**；F2 加入三种触发模式/预触发/Holdoff 后为
-> **RAM 59 704 B / FLASH 73 084 B（6.97 %）**（见第十五节 §15.9、§15.14）。
+> **RAM 59 704 B / FLASH 73 084 B（6.97 %）**；F3 加入光标与自动测量后为
+> **RAM 59 928 B / FLASH 78 036 B（7.44 %）**（见第十五节 §15.9、§15.15）。
 
 ---
 
@@ -1680,7 +1681,7 @@ RAM 增量约 3.8 KB 来自 640 点缓冲：`s_raw[640]`（4 B/点）+ `s_mv1[64
 AUTO 电平（`App_AutoLevel()`）再 +0.2 KB，触发功能最终为 55 048 B（5.25 %）。
 之后调度修复（问题 32）+256 B、逐通道标定（问题 33，含 HAL flash 驱动）+约 8.8 KB，
 标定分母修复 +308 B、AUTO 自动设置 +952 B、FFT 频谱 +4 280 B、分通道 V/div +428 B，
-**当前为 FLASH 73 084 B（6.97 %）/ RAM 59 704 B（45.55 %）**（含 F2），完整增量表见 §15.9。
+**当前为 FLASH 78 036 B（7.44 %）/ RAM 59 928 B（45.72 %）**（含 F3），完整增量表见 §15.9。
 
 **代价**
 
@@ -1842,7 +1843,7 @@ AUTO 电平（`App_AutoLevel()`）再 +0.2 KB，触发功能最终为 55 048 B�
 **验证状态**
 
 编译通过（`EXIT=0`、`-Wall` 零警告），当时 FLASH **55 304 B / 1 MB（5.27 %）**、
-RAM **55 864 B / 128 KB（42.62 %）**，CCMRAM 0（F2 后当前 73 084 B / 59 704 B，见第十五节）。**未上板**，上板重点看：
+RAM **55 864 B / 128 KB（42.62 %）**，CCMRAM 0（F2 后 73 084 B / 59 704 B；F3 后 78 036 B / 59 928 B，见 §15.15）。**未上板**，上板重点看：
 上电按 KEY4 后立刻转编码器/按键是否马上响应；HOLD/RUN 反复切换是否跟手；
 慢时基下按键是否仍不卡。
 
@@ -2432,8 +2433,8 @@ s_st.trig_src   = s_cal_ch;
 
 | 项目 | 当前值 | 占比 |
 |---|---|---|
-| FLASH | 73 084 B / 1 MB | 6.97 % |
-| RAM | 59 704 B / 128 KB | 45.55 % |
+| FLASH | 78 036 B / 1 MB | 7.44 % |
+| RAM | 59 928 B / 128 KB | 45.72 % |
 | CCMRAM | 0 B | — |
 
 各阶段的增量（用于以后判断"哪次改动贵"）：
@@ -2452,13 +2453,15 @@ s_st.trig_src   = s_cal_ch;
 | + FFT 频谱（256 点整数 FFT + 频谱显示） | 69 660 B | 59 680 B |
 | + 分通道 V/div（逐通道量程、状态栏两值两字母） | 70 088 B | 59 688 B |
 | + F2 触发模式/预触发/Holdoff（10 行菜单、角标、位置标记） | 73 084 B | 59 704 B |
+| + F3 光标与自动测量（双页参数栏、11 行菜单、光标图层） | 78 036 B | 59 928 B |
 
 **帧率预期**：40 kSa/s、稳定触发时，行指纹大部分命中，一帧只刷变化的几十行，实测约 26–43 fps；
 没触发/自由滚动时每帧整片重画（46–122 KB、50–110 ms），看起来会慢 —— 这不是"又退化了"，而是
 触发确实没找到点（红线）。1 kSa/s 时一帧本身就要 640 ms，按键响应靠 ui 的有界取锁保持可用。
 
 **验证状态**：以上全部只经过 ARM 构建（`-Wall` 零警告）+ 静态审查，**未上板实测**。F2 的构建结果为
-0 错误/0 警告，FLASH 73 084 B、RAM 59 704 B；同样未上板。上板重点：
+0 错误/0 警告，FLASH 73 084 B、RAM 59 704 B；F3 为 0 错误/0 警告，FLASH 78 036 B、RAM 59 928 B；
+两者均未上板。上板重点（F2 部分；F3 见 §15.15）：
 
 1. 1 kHz 正弦、默认 500 mV/div：波形应钉住，电平线为灰色；
 2. 把 `Trig level` 调到信号范围外：线变红/青、波形自由滚动，AUTO 不应死循环；
@@ -2820,3 +2823,76 @@ s_st.trig_src   = s_cal_ch;
 4. `Trig pre` 依次设 0%/25%/50%：绿色标记应分别在第 0/80/160 列，波形窗口左/中/右移动。
 5. Holdoff 设 100 ms，触发频率高于 10 Hz：相邻发布帧的间隔应不小于 100 ms（实际多一帧）。
 6. 断开输入/制造采集超时：角标应变 `ACQ ERROR`，不应出现半帧或假波形；恢复后自动回到正常。
+
+---
+
+### 15.15 F3 光标与自动测量（2026-12-07）
+
+**需求**：roadmap F3 —— 自动测量 Vmax/Vmin/Vpp/Vavg/Vrms/频率/周期/占空比；两条竖光标读 Δt、1/Δt；
+两条横光标读 ΔV；频率接近 Nyquist 时在 UI 提示。方案与验收矩阵见 `F3_MEASURE_PLAN.md`。
+
+**接口与数据流**
+
+- `Measure_Analyze(samples, count, sample_rate, out)`：在原有 Vpp/RMS/均值/频率上增加
+  `vmax_mv/vmin_mv/duty_permille` 与 `MEASURE_FLAG_NEAR_NYQ`；频率/周期/占空比共用一次带插值的穿越扫描，
+  不新增第二套测量入口（工程里已有 `Measure.c`，再建 `measure.c` 会出现两套口径）。
+- `App_Scope_AcqStep()` 仍对两路各调一次 `Measure_Analyze()`，结果随 `Scope_Frame.meas[2]` 发布。
+- 光标位置在 `App_State`（屏幕坐标），读数由 `App_CursorFill()` 算；`WaveView` 只通过
+  `WaveView_SetCursors()` 接收状态，不反向依赖 App。
+- 参数栏 `ParamBar_Info` 增加 `page` 与光标字段，`ParamBar_Draw()` 按页格式化 2×4 个字段。
+
+**关键实现**
+
+1. **测量**：门限 = 均值 ± max(幅度/8, 5 mV)；上升/下降沿各用 `Measure_RisePos()` / `Measure_FallPos()`
+   在相邻两点间做 Q16 插值；频率 = (sps × 周期数 × 65536 × 1000) / 首末间隔(Q16)；
+   占空比只统计“两个上升沿之间恰好一个下降沿”的区间，避免噪声/谐波凑出伪占空比。
+2. **OVR**：找到频率后判断 `freq_mhz × 4 > sample_rate × 1000`，置 `NEAR_NYQ`；参数栏仅把
+   自动页的 F/T/Dty 写成 `OVR`，电压项照常显示。
+3. **光标图层**：`Wave_OverlayCursor()` 在 `Wave_FlushRows()` 的行模板/触发标记之后、FNV-1a 哈希之前
+   叠加整行（V1/V2，绿 `VIEW_COLOR_CURSOR_H`）与竖列（T1/T2，品红 `VIEW_COLOR_CURSOR_V`），同走向同色；
+   选中项由参数栏 `SEL` 指示（曲线区不再用颜色区分选中）；
+   直接 `Lcd_DrawLine` 会被下一帧行模板擦掉，所以必须进入行缓冲。
+4. **模态**：菜单新增 `Cursors` 行（第 10 行，共 11 行），KEY4 进入；优先级 `标定 > 光标 > 菜单 > 主界面`；
+   KEY1 循环 T1→T2→V1→V2，编码器1/2 以 1 px/10 px 移动，KEY2 退出，KEY4 仍为 RUN/HOLD；
+   进入时记录并强制双路显示，退出恢复原显示模式。
+5. **读数**：`t = x / sps`、`dT = |x2−x1| / sps`、`1/dT`、`V = (117−y) × V/div / 19`；全部 32 位整数
+   （64 位除法会引入 `__aeabi_uldivmod`/`__aeabi_ldivmod`，实测多 588 B），sps 取 `App_DisplaySps()`
+   的冻结帧值，HOLD/PEND 时读数与屏幕一致；无帧时 `time_ok=volt_ok=0`，显示 `---`。
+
+**资源与构建（Debug，2026-12-07）**
+
+- 构建：`cmake --build build/Debug`，0 错误、0 警告。
+- FLASH：78 036 B（text 77 800 + data 236），占 1 MB 的 7.44%；相对 F2 文档值 73 084 B 增加 4 952 B
+  （开工前工作区同配置基线 73 272 B，按该基线计 +4 764 B；188 B 为非 F3 差异）。
+- 配色调整：去掉选中色分支后 text 再省 68 B（原 78 104 B），RAM 不变。
+- RAM：59 928 B（bss 59 692 + data 236），占 128 KB 的 45.72%；相对 F2 增加 224 B。CCMRAM 0。
+- 改动 8 个 User 文件：`User/Algorithm/Inc/Measure.h`、`User/Algorithm/Src/Measure.c`、
+  `User/View/Inc/ScopeView.h`、`User/View/Src/ParamBar.c`、`User/View/Src/WaveView.c`、
+  `User/App/Inc/ScopeMenu.h`、`User/App/Src/ScopeMenu.c`、`User/App/Src/App_Scope.c`；
+  未改 `.ioc`、`Core/`、`Drivers/`。
+
+**静态复核（无新增代码）**
+
+- OVR 只在自动页且仅当 `valid && near_nyq`；`valid=0` 时 8 项全 `---`。
+- 光标重合（`x1==x2` 或 `y1==y2`）只画一次；`dT=0` 时 `dT`/`1÷dT` 显示 `---`；`1/dT` 溢出范围也显示 `---`。
+- 无帧（`seq==0`）不画光标、光标页时间/电压读数 `---`（`SEL` 仍显示）；HOLD/SINGLE DONE 用最后一帧。
+- 竖光标移动只标脏 190 行、横光标 1 行，未退回整屏重画。
+
+**已知限制**
+
+- 时间分辨率 = 1 显示像素 = 1 采样点（40 kSa/s 时 25 µs）；电压分辨率 ≈ V/div ÷ 19（500 mV/div 时 26 mV）。
+- 测量仍基于 320 点显示窗，且受前端带宽（大量程约 3.3 kHz、小量程约 4.9 kHz）限制；
+  1 kHz 正弦的 Vpp 3% 验收线要按 `F3_MEASURE_PLAN.md` §2.6 的量程/源阻抗条件执行。
+- 光标模式锁 V/div 与 Time/div；光标位置不持久化，退出后下次进入回默认位置。
+- 尚未上板实测；所有结论仅来自 ARM 构建与静态审查。
+
+**上板验证（T1–T8，详见 `F3_MEASURE_PLAN.md` §11）**
+
+1. T1：1 kHz 正弦 1 Vpp，小量程 500 mV/div：F≈1000 Hz（<5%）、Vpp≈1000 mV（<3%）、Vmax/Vmin 对称。
+2. T2：1 kHz 方波 0–1 V，占空比 25/50/75%：Dty 误差 ≤5 个百分点。
+3. T3：HOLD 后光标 T1/T2 卡相邻上升沿、V1/V2 卡峰谷：Δt≈1.000 ms、1/Δt≈1.000 kHz、ΔV≈Vpp。
+4. T4：5 Vpp 方波切大量程 / 1 Vpp 正弦切小量程：两档 Vpp/F/Dty 仍在容差内。
+5. T5：300 Hz 正弦（1 kSa/s）：F/T/Dty 显示 `OVR`，Max/Min/Vpp 正常。
+6. T6：HOLD 后改时基到 PEND，再进光标模式：Δt 仍按冻结帧 sps 计算。
+7. T7：回归菜单 11 行/滚动、Auto/Cal、F2 三模式 + Holdoff + 预触发、FFT 进出、标定、20 min RUN。
+8. T8：资源预算 —— Flash +≤5 KB、RAM +≤512 B、构建 0/0（已满足软件侧，待上板确认无回归）。

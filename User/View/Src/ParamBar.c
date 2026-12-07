@@ -1,23 +1,27 @@
 /**
   * @file    ParamBar.c
-  * @brief   参数栏绘制（320 x 28）
+  * @brief   参数栏绘制（320 x 28，两行 2x4，双页）
   *
-  * 显示内容（从左到右）
-  * -------------------
-  *   F 1.00kHz | T 1.00ms | Vpp 3.30V | RMS 1.17V | DC 1.65V
+  * 自动测量页
+  * ----------
+  *   F 1.00kHz | T 1.00ms  | Vpp 3.30V | Dty 50.0%
+  *   Max 1.65V | Min 0.00V | Avg 0.80V | RMS 1.17V
   *
-  * 数值全部以整数定点传入：
-  *   freq_mhz  —— 频率，单位 0.001 Hz
-  *   period_us —— 周期，单位 us
-  *   vpp/rms/mean —— 电压，单位 mV
-  * 这样 View 层不需要浮点，也不必打开 printf 的浮点支持。
+  * 光标页
+  * ------
+  *   T1 200us  | T2 1.20ms | dT 1.00ms | 1/dT 1.00kHz
+  *   V1 512mV  | V2 -512mV | dV 1.02V  | SEL T1
+  *
+  * 数值全部以整数定点传入（频率 0.001 Hz、周期 us、电压 mV、占空比 0.1%），
+  * View 层不需要浮点，也不必打开 printf 的浮点支持。
   *
   * 刷新策略
   * --------
   * 整条底板重画要 320 x 28 x 2 = 17.9 KB，在 21 Mbit/s 的 SPI 上就是 6.8 ms，
   * 而参数栏每帧真正变的通常只有一两个字段。所以这里做字段级增量：
   *   - 每个字段先格式化成字符串，与上一帧比较，相同就整块跳过；
-  *   - 内容变了才重画该字段，并把新文字没盖到的尾巴用背景色清干净。
+  *   - 内容变了才重画该字段，并把新文字没盖到的尾巴用背景色清干净；
+  *   - 换页时整条重画并清空缓存（标签与内容都变了）。
   */
 
 #include "ScopeView.h"
@@ -25,17 +29,19 @@
 #include <stdio.h>
 #include <string.h>
 
-/* 参数栏文字基线：28 px 高、字高 9 px，居中偏移 9 */
-#define PARAM_TEXT_Y    ((uint16_t)(VIEW_PARAM_Y + ((VIEW_PARAM_H - FONT_SMALL_HEIGHT) / 2U)))
+/* 两行文字的 y：28 px 高、字高 9 px，上下各留 2/3 px */
+#define PARAM_ROW1_Y    ((uint16_t)(VIEW_PARAM_Y + 2U))   /* 214 */
+#define PARAM_ROW2_Y    ((uint16_t)(VIEW_PARAM_Y + 15U))  /* 227 */
 
-#define PARAM_X_F       4U
-#define PARAM_X_T       66U
-#define PARAM_X_VPP     128U
-#define PARAM_X_RMS     190U
-#define PARAM_X_DC      252U
+/* 4 列：每列 78 px，最后一列到屏幕右边 */
+#define PARAM_COL0_X    4U
+#define PARAM_COL1_X    82U
+#define PARAM_COL2_X    160U
+#define PARAM_COL3_X    238U
 
-#define PARAM_FIELDS    5U
 #define PARAM_TEXT_MAX  20U
+#define PARAM_FIELDS    8U
+#define PARAM_COLS      4U
 
 /* 频率：mHz 输入 -> "1.00kHz" / "500Hz" / "---" */
 static void Param_FormatFreq(int32_t freq_mhz, char *buf, size_t n)
@@ -105,27 +111,34 @@ static void Param_FormatVolt(int32_t mv, char *buf, size_t n, uint8_t valid)
     }
 }
 
+/* 占空比：0.1% 输入 -> "50.0%" */
+static void Param_FormatDuty(uint16_t permille, char *buf, size_t n)
+{
+    (void)snprintf(buf, n, "%lu.%lu%%",
+                   (unsigned long)(permille / 10U),
+                   (unsigned long)(permille % 10U));
+}
+
 /* ------------------------------------------------------------------ */
-/* 字段级增量刷新                                                      */
+/* 字段布局与增量刷新                                                  */
 /* ------------------------------------------------------------------ */
 
-/* 每个字段的起点，以及"到下一个字段为止"的可用宽度 */
-static const uint16_t k_field_x[PARAM_FIELDS] =
+static const uint16_t k_field_x[PARAM_COLS] =
 {
-    PARAM_X_F, PARAM_X_T, PARAM_X_VPP, PARAM_X_RMS, PARAM_X_DC
+    PARAM_COL0_X, PARAM_COL1_X, PARAM_COL2_X, PARAM_COL3_X
 };
 
-static const uint16_t k_field_w[PARAM_FIELDS] =
+static const uint16_t k_field_w[PARAM_COLS] =
 {
-    (uint16_t)(PARAM_X_T - PARAM_X_F),
-    (uint16_t)(PARAM_X_VPP - PARAM_X_T),
-    (uint16_t)(PARAM_X_RMS - PARAM_X_VPP),
-    (uint16_t)(PARAM_X_DC - PARAM_X_RMS),
-    (uint16_t)(VIEW_W - PARAM_X_DC)
+    (uint16_t)(PARAM_COL1_X - PARAM_COL0_X),
+    (uint16_t)(PARAM_COL2_X - PARAM_COL1_X),
+    (uint16_t)(PARAM_COL3_X - PARAM_COL2_X),
+    (uint16_t)(VIEW_W - PARAM_COL3_X)
 };
 
 static char    s_field_prev[PARAM_FIELDS][PARAM_TEXT_MAX];
 static uint8_t s_field_valid;                  /* 1 = 上一次绘制的内容还有效 */
+static uint8_t s_page = PARAM_PAGE_AUTO;       /* 当前缓存对应的页面 */
 
 /* 与上一帧内容相同返回 0（跳过），不同则记录并返回 1（需要重画） */
 static uint8_t Param_FieldChanged(uint8_t idx, const char *text)
@@ -143,79 +156,157 @@ static uint8_t Param_FieldChanged(uint8_t idx, const char *text)
 /* 画一个字段：标签用 LABEL 色、数值用 TEXT 色，多余部分用背景色清掉 */
 static void Param_DrawField(uint8_t idx, const char *label, const char *value)
 {
-    uint16_t x    = k_field_x[idx];
-    uint16_t w    = k_field_w[idx];
+    uint16_t col  = (uint16_t)(idx % PARAM_COLS);
+    uint16_t x    = k_field_x[col];
+    uint16_t w    = k_field_w[col];
+    uint16_t y    = (idx < PARAM_COLS) ? PARAM_ROW1_Y : PARAM_ROW2_Y;
     uint16_t lw   = (uint16_t)(strlen(label) * FONT_SMALL_WIDTH);
     uint16_t used = (uint16_t)(lw + Lcd_TextWidth(FONT_SMALL, value));
 
     if (used < w)
     {
-        Lcd_FillRect((uint16_t)(x + used), PARAM_TEXT_Y, (uint16_t)(w - used),
+        Lcd_FillRect((uint16_t)(x + used), y, (uint16_t)(w - used),
                      (uint16_t)FONT_SMALL_HEIGHT, VIEW_COLOR_BAR_BG);
     }
 
-    (void)Lcd_DrawString(x, PARAM_TEXT_Y, label, FONT_SMALL,
+    (void)Lcd_DrawString(x, y, label, FONT_SMALL,
                          VIEW_COLOR_LABEL, VIEW_COLOR_BAR_BG);
-    (void)Lcd_DrawString((uint16_t)(x + lw), PARAM_TEXT_Y, value, FONT_SMALL,
+    (void)Lcd_DrawString((uint16_t)(x + lw), y, value, FONT_SMALL,
                          VIEW_COLOR_TEXT, VIEW_COLOR_BAR_BG);
+}
+
+/* 自动测量页：8 个字段一次格式化 */
+static void Param_FormatAuto(const ParamBar_Info *info, char values[PARAM_FIELDS][PARAM_TEXT_MAX])
+{
+    uint8_t valid = info->valid;
+    uint8_t i;
+
+    for (i = 0U; i < PARAM_FIELDS; i++)
+    {
+        (void)snprintf(values[i], PARAM_TEXT_MAX, "---");
+    }
+
+    if (valid == 0U)
+    {
+        return;
+    }
+
+    if (info->near_nyq != 0U)
+    {
+        (void)snprintf(values[0], PARAM_TEXT_MAX, "OVR");
+        (void)snprintf(values[1], PARAM_TEXT_MAX, "OVR");
+        (void)snprintf(values[3], PARAM_TEXT_MAX, "OVR");
+    }
+    else
+    {
+        if (info->freq_ok != 0U)
+        {
+            Param_FormatFreq(info->freq_mhz, values[0], PARAM_TEXT_MAX);
+            Param_FormatPeriod(info->period_us, values[1], PARAM_TEXT_MAX);
+        }
+        if (info->duty_ok != 0U)
+        {
+            Param_FormatDuty(info->duty_permille, values[3], PARAM_TEXT_MAX);
+        }
+    }
+
+    Param_FormatVolt(info->vpp_mv, values[2], PARAM_TEXT_MAX, valid);
+    Param_FormatVolt(info->vmax_mv, values[4], PARAM_TEXT_MAX, valid);
+    Param_FormatVolt(info->vmin_mv, values[5], PARAM_TEXT_MAX, valid);
+    Param_FormatVolt(info->mean_mv, values[6], PARAM_TEXT_MAX, valid);
+    Param_FormatVolt(info->rms_mv, values[7], PARAM_TEXT_MAX, valid);
+}
+
+/* 光标页：4 条光标的读数 */
+static void Param_FormatCursor(const ParamBar_Info *info, char values[PARAM_FIELDS][PARAM_TEXT_MAX])
+{
+    static const char *k_sel_name[4] = { "T1", "T2", "V1", "V2" };
+    uint8_t i;
+
+    for (i = 0U; i < PARAM_FIELDS; i++)
+    {
+        (void)snprintf(values[i], PARAM_TEXT_MAX, "---");
+    }
+
+    if (info->cur_enabled == 0U)
+    {
+        return;
+    }
+
+    if (info->cur_time_ok != 0U)
+    {
+        Param_FormatPeriod(info->cur_t1_us, values[0], PARAM_TEXT_MAX);
+        Param_FormatPeriod(info->cur_t2_us, values[1], PARAM_TEXT_MAX);
+        Param_FormatPeriod(info->cur_dt_us, values[2], PARAM_TEXT_MAX);
+        Param_FormatFreq(info->cur_inv_dt_mhz, values[3], PARAM_TEXT_MAX);
+    }
+
+    if (info->cur_volt_ok != 0U)
+    {
+        Param_FormatVolt(info->cur_v1_mv, values[4], PARAM_TEXT_MAX, 1U);
+        Param_FormatVolt(info->cur_v2_mv, values[5], PARAM_TEXT_MAX, 1U);
+        Param_FormatVolt(info->cur_dv_mv, values[6], PARAM_TEXT_MAX, 1U);
+    }
+
+    if (info->cur_sel < 4U)
+    {
+        (void)snprintf(values[7], PARAM_TEXT_MAX, "%s", k_sel_name[info->cur_sel]);
+    }
 }
 
 void ParamBar_Draw(const ParamBar_Info *info)
 {
-    char    v_freq[PARAM_TEXT_MAX];
-    char    v_period[PARAM_TEXT_MAX];
-    char    v_vpp[PARAM_TEXT_MAX];
-    char    v_rms[PARAM_TEXT_MAX];
-    char    v_mean[PARAM_TEXT_MAX];
-    uint8_t valid;
+    static const char *k_label_auto[PARAM_FIELDS] =
+    {
+        "F ", "T ", "Vpp ", "Dty ", "Max ", "Min ", "Avg ", "RMS "
+    };
+    static const char *k_label_cursor[PARAM_FIELDS] =
+    {
+        "T1 ", "T2 ", "dT ", "1/dT", "V1 ", "V2 ", "dV ", "SEL "
+    };
+
+    char         values[PARAM_FIELDS][PARAM_TEXT_MAX];
+    const char  *labels[PARAM_FIELDS];
+    uint8_t      page;
+    uint8_t      full = 0U;
+    uint8_t      i;
 
     if (info == 0)
     {
         return;
     }
 
-    valid = info->valid;
+    page = (info->page == PARAM_PAGE_CURSOR) ? PARAM_PAGE_CURSOR : PARAM_PAGE_AUTO;
 
-    if (valid != 0U)
+    for (i = 0U; i < PARAM_FIELDS; i++)
     {
-        Param_FormatFreq(info->freq_mhz, v_freq, sizeof(v_freq));
-        Param_FormatPeriod(info->period_us, v_period, sizeof(v_period));
+        labels[i] = (page == PARAM_PAGE_CURSOR) ? k_label_cursor[i] : k_label_auto[i];
+    }
+
+    if (page == PARAM_PAGE_CURSOR)
+    {
+        Param_FormatCursor(info, values);
     }
     else
     {
-        (void)snprintf(v_freq, sizeof(v_freq), "---");
-        (void)snprintf(v_period, sizeof(v_period), "---");
+        Param_FormatAuto(info, values);
     }
 
-    Param_FormatVolt(info->vpp_mv, v_vpp, sizeof(v_vpp), valid);
-    Param_FormatVolt(info->rms_mv, v_rms, sizeof(v_rms), valid);
-    Param_FormatVolt(info->mean_mv, v_mean, sizeof(v_mean), valid);
-
-    /* 第一次绘制（或整屏刚重画过）才铺整条底板 */
-    if (s_field_valid == 0U)
+    /* 第一次绘制或换页：铺整条底板并清空字段缓存 */
+    if ((s_field_valid == 0U) || (s_page != page))
     {
+        full = 1U;
         Lcd_FillRect(0U, VIEW_PARAM_Y, VIEW_W, VIEW_PARAM_H, VIEW_COLOR_BAR_BG);
+        (void)memset(s_field_prev, 0, sizeof(s_field_prev));
+        s_page = page;
     }
 
-    if (Param_FieldChanged(0U, v_freq) != 0U)
+    for (i = 0U; i < PARAM_FIELDS; i++)
     {
-        Param_DrawField(0U, "F ", v_freq);
-    }
-    if (Param_FieldChanged(1U, v_period) != 0U)
-    {
-        Param_DrawField(1U, "T ", v_period);
-    }
-    if (Param_FieldChanged(2U, v_vpp) != 0U)
-    {
-        Param_DrawField(2U, "Vpp ", v_vpp);
-    }
-    if (Param_FieldChanged(3U, v_rms) != 0U)
-    {
-        Param_DrawField(3U, "RMS ", v_rms);
-    }
-    if (Param_FieldChanged(4U, v_mean) != 0U)
-    {
-        Param_DrawField(4U, "DC ", v_mean);
+        if ((full != 0U) || (Param_FieldChanged(i, values[i]) != 0U))
+        {
+            Param_DrawField(i, labels[i], values[i]);
+        }
     }
 
     s_field_valid = 1U;

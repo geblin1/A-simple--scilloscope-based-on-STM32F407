@@ -12,7 +12,7 @@
   * --------
   *   y   0 ~  21  状态栏  22 px  通道、两路 V/div、Time/div、量程字母、运行状态
   *   y  22 ~ 211  波形区 190 px  8 x 10 网格，每格 40 x 19 px
-  *   y 212 ~ 239  参数栏  28 px  频率、周期、Vpp、RMS、直流分量
+  *   y 212 ~ 239  参数栏  28 px  两行 2x4：自动测量页 / 光标读数页
   *
   * 所有坐标均为横屏 320x240 下的绝对坐标。
   */
@@ -71,6 +71,10 @@ extern "C" {
 #define VIEW_COLOR_SELECT   0xF800U   /* 选中 红  */
 #define VIEW_COLOR_BAR_BG   0x0000U   /* 条带背景 */
 
+/* 光标颜色：未选中灰、选中白 */
+#define VIEW_COLOR_CURSOR_V     0xF81FU   /* 竖光标 T1/T2：品红（R/B 交换后仍是品红） */
+#define VIEW_COLOR_CURSOR_H     0x07E0U   /* 横光标 V1/V2：绿 */
+
 /* ================================================================== */
 /* 视图数据                                                            */
 /* ================================================================== */
@@ -95,18 +99,48 @@ typedef struct
 } StatusBar_Info;
 
 /**
+  * @brief  参数栏的页面
+  * @note   自动测量页显示 8 项自动测量；光标页显示 4 条光标的读数
+  */
+typedef enum
+{
+    PARAM_PAGE_AUTO = 0,    /* F / T / Vpp / Dty + Max / Min / Avg / RMS */
+    PARAM_PAGE_CURSOR = 1   /* T1 / T2 / dT / 1/dT + V1 / V2 / dV / SEL */
+} ParamBar_Page;
+
+/**
   * @brief  参数栏要显示的信息
   * @note   数值用整数定点表示，避免浮点运算与 %f（本工程未开 printf 浮点）
   */
 typedef struct
 {
-    uint8_t  valid;         /* 0 = 数据不足，画 "--" */
+    uint8_t  valid;         /* 0 = 数据不足，画 "---" */
     uint8_t  channel;       /* 测量对应的通道 */
+    uint8_t  page;          /* ParamBar_Page */
+    uint8_t  freq_ok;       /* 1 = 频率/周期可信（MEASURE_FLAG_FREQ） */
+    uint8_t  duty_ok;       /* 1 = 占空比可信（MEASURE_FLAG_DUTY） */
+    uint8_t  near_nyq;      /* 1 = 接近 Nyquist，频率/周期/占空比显示 OVR */
     int32_t  freq_mhz;      /* 频率，单位 0.001 Hz */
     int32_t  period_us;     /* 周期，单位 us */
     int32_t  vpp_mv;        /* 峰峰值 mV */
     int32_t  rms_mv;        /* 有效值 mV */
     int32_t  mean_mv;       /* 直流分量 mV */
+    int32_t  vmax_mv;       /* 最大值 mV */
+    int32_t  vmin_mv;       /* 最小值 mV */
+    uint16_t duty_permille; /* 占空比，0.1% 为单位 */
+
+    /* ---- 光标页（page = PARAM_PAGE_CURSOR） ---- */
+    uint8_t  cur_enabled;   /* 1 = 光标模式有效 */
+    uint8_t  cur_sel;       /* 当前选中：0 = T1，1 = T2，2 = V1，3 = V2 */
+    uint8_t  cur_time_ok;   /* 1 = 时间读数有效（有帧且 sps != 0） */
+    uint8_t  cur_volt_ok;   /* 1 = 电压读数有效 */
+    int32_t  cur_t1_us;     /* 竖光标 1 的时间，us */
+    int32_t  cur_t2_us;     /* 竖光标 2 的时间，us */
+    int32_t  cur_dt_us;     /* |t2 - t1|，us */
+    int32_t  cur_inv_dt_mhz;/* 1 / dt，0.001 Hz */
+    int32_t  cur_v1_mv;     /* 横光标 1 的电压，mV */
+    int32_t  cur_v2_mv;     /* 横光标 2 的电压，mV */
+    int32_t  cur_dv_mv;     /* v1 - v2，mV */
 } ParamBar_Info;
 
 /**
@@ -131,6 +165,21 @@ typedef struct
     uint8_t         trig_x_valid; /* 1 = 画顶部触发位置标记 */
 } WaveView_Data;
 
+/**
+  * @brief  光标层数据
+  * @note   x 为屏幕列（0..319），y 为波形区内的行（0..189，屏幕 y = VIEW_WAVE_Y + y）。
+  *         光标像素在 WaveView 的行合成里绘制，这样才不会在增量刷新时被行模板擦掉。
+  */
+typedef struct
+{
+    uint8_t  enabled;       /* 1 = 画光标 */
+    uint8_t  sel;           /* 当前选中：0 = T1，1 = T2，2 = V1，3 = V2 */
+    uint16_t x1;            /* 竖光标 1 的列，0..319 */
+    uint16_t x2;            /* 竖光标 2 的列，0..319 */
+    uint16_t y1;            /* 横光标 1 的行，0..189 */
+    uint16_t y2;            /* 横光标 2 的行，0..189 */
+} WaveView_Cursor;
+
 /* ================================================================== */
 /* 绘制接口                                                            */
 /* ================================================================== */
@@ -147,7 +196,8 @@ void View_DrawFrame(void);
 void StatusBar_Draw(const StatusBar_Info *info);
 
 /**
-  * @brief  重画参数栏（28 px 高）
+  * @brief  重画参数栏（28 px 高，两行 2x4，按 info->page 切换内容）
+  * @note   页切换时整条重画；同页内做字段级增量刷新
   */
 void ParamBar_Draw(const ParamBar_Info *info);
 
@@ -168,6 +218,12 @@ void WaveView_Invalidate(void);
   * @note   ch1/ch2 传 0 表示不画该通道
   */
 void WaveView_DrawTrace(const WaveView_Data *data);
+
+/**
+  * @brief  设置光标层（在下一帧的 WaveView_DrawTrace 中合成）
+  * @param  cursor 光标数据；传 0 等价于 enabled = 0
+  */
+void WaveView_SetCursors(const WaveView_Cursor *cursor);
 
 /**
   * @brief  在波形区正中显示一条提示文字（如 "WAIT..." / "NO SIGNAL"）

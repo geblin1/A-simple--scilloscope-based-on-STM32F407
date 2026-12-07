@@ -159,18 +159,19 @@ y_pixel = mid - round(volts / vdiv * 19)
 
 ## 5. 参数栏（28 px）
 
-5 个固定字段，**按 x 位置写死**，每个字段有独立的擦除+重画函数：
+参数栏为 **2 行 × 4 字段（双页）**，按 x 位置写死，四个列起点 4 / 82 / 160 / 238：
 
-| # | x 起点 | 宽度 | 内容 | 数据来源 |
+| 页面 | 第 1 列 | 第 2 列 | 第 3 列 | 第 4 列 |
 | :--- | :--- | :--- | :--- | :--- |
-| 1 | 4 | 56 | `F` + 6 字符频率 | 过零检测 / FFT |
-| 2 | 66 | 56 | `T` + 周期 | 1/F，或过零间距 |
-| 3 | 128 | 56 | `Vpp` + 电压 | 帧内 max−min |
-| 4 | 190 | 56 | `RMS` + 电压 | √(Σv²/n) |
-| 5 | 248 | 68 | `DC` + 均值 | Σv/n |
+| 自动页第 1 行 | `F` 频率 | `T` 周期 | `Vpp` | `Dty` 占空比 |
+| 自动页第 2 行 | `Max` | `Min` | `Avg` 直流均值 | `RMS` |
+| 光标页第 1 行 | `T1` | `T2` | `dT` | `1/dT` |
+| 光标页第 2 行 | `V1` | `V2` | `dV` | `SEL` |
 
-- 数值格式：**有效数字优先**，不强行定宽小数位。统一走一个 `fmt_si()`（把 1234 mV → `1.23V`、0.0456 V → `45.6mV`）。
-- 测量项可以**按键切换显示项**（第 4 个需求"测量项切换"），切换时整栏重画一次即可（28 px 高，很快）。
+- 自动页：`valid=0` 全部 `---`；频率接近 Nyquist（`f > sps/4`）时 F/T/Dty 显示 `OVR`，Max/Min/Avg/RMS 照常。
+- 光标页：`cur_enabled=0` 全部 `---`；`time_ok` / `volt_ok` 为 0 的对应项 `---`；`SEL` 显示当前选中 `T1/T2/V1/V2`。
+- 数值格式不变：统一走 `fmt_si()`（把 1234 mV → `1.23V`、0.0456 V → `45.6mV`）。
+- 没有"按键切换显示项"；页面跟随是否处于光标模式，换页时整栏重画一次。
 
 ---
 
@@ -200,9 +201,9 @@ y_pixel = mid - round(volts / vdiv * 19)
 
 > **实际实现（v4，2026-12-03）与上表的差异**：当前用的是**覆盖在波形区中央的 220×170 小弹窗**
 > （`ScopeMenu.c`），不是整页菜单，也没有 MENU/EDIT 两级状态——选中行用红底表示，
-> 编码器 1 移行、编码器 2 改值、KEY2 返回。弹窗共 **10 行**（`V/div`、`Time/div`、
+> 编码器 1 移行、编码器 2 改值、KEY2 返回。弹窗共 **11 行**（`V/div`、`Time/div`、
 > `Trig mode`、`Trig src`、`Trig edge`、`Trig level`、`Pre-trig`、`Holdoff`、
-> `Auto set`、`Cal`），一屏只显示 **6 行**，到边缘滚动；标题右侧显示窗口页码（如 `1-6/10`）。
+> `Auto set`、`Cursors`、`Cal`），一屏只显示 **6 行**，到边缘滚动；标题右侧显示窗口页码（如 `1-6/11`）。
 > **V/div 按当前通道分别设置**（10 月 23 日起两路独立；菜单行标签 `V/div C%u` 直接写出通道，
 > 数值处并列显示两路值如 `500m/2.0V`，状态栏也并列显示两个 V/div 与两个量程字母）；
 > `Trig mode` = `AUTO` / `NORMAL` / `SINGLE`；`Pre-trig` = `0%` / `25%` / `50%`
@@ -217,7 +218,7 @@ y_pixel = mid - round(volts / vdiv * 19)
 > `NORMAL HOLD` / `SINGLE ARMED` / `SINGLE DONE` / `HOLD` / `ACQ ERROR` / `TRIG OFF`）。
 > 完整按键说明见 `CONTROLS.md`。
 
-菜单项（实际实现的 10 行，一屏 6 行）：
+菜单项（实际实现的 11 行，一屏 6 行）：
 
 | 行 | 项目 | 可调值 |
 | :--- | :--- | :--- |
@@ -230,9 +231,10 @@ y_pixel = mid - round(volts / vdiv * 19)
 | 7 | Pre-trig | `0%` / `25%` / `50%`（0 / 80 / 160 点） |
 | 8 | Holdoff | `OFF` / `20ms` / `50ms` / `100ms` / `200ms` / `500ms` |
 | 9 | Auto set | `KEY4`（执行一次自动设置：逐显示通道选 V/div、按当前通道周期选 Time/div） |
-| 10 | Cal | `CH1` / `CH2`（KEY4 启动两点标定；KEY1 在菜单任何一行都切当前通道） |
+| 10 | Cursors | `KEY4`（进入光标模式；参数栏切到光标页） |
+| 11 | Cal | `CH1` / `CH2`（KEY4 启动两点标定；KEY1 在菜单任何一行都切当前通道） |
 
-窗口只显示 6 行，到边缘自动滚动；标题右侧的 `1-6/10` 会随窗口位置变化。
+窗口只显示 6 行，到边缘自动滚动；标题右侧的 `1-6/11` 会随窗口位置变化。
 
 ---
 
@@ -245,13 +247,15 @@ y_pixel = mid - round(volts / vdiv * 19)
 | KEY1（PE2） | 切换当前通道（参数栏测 CH1/CH2、同时切触发源、编码器1 也改调这一路的 V/div） | **任何一行**都切换当前通道（参数栏 + 触发源 + 编码器1 的 V/div + 标定目标） | — |
 | KEY2（PE3） | 进入 MENU | 返回 MAIN（取消） | 取消 |
 | KEY3（PE4） | 切换**显示模式**（双路 → 仅 CH1 → 仅 CH2 → FFT 频谱 循环） | 不响应 | — |
-| KEY4（PE5） | 运行 / 停止（RUN↔HOLD）；`SINGLE` 完成后重新武装 | 选中 `Auto set` 行执行自动设置；选中 `Cal` 行启动两点标定 | — |
+| KEY4（PE5） | 运行 / 停止（RUN↔HOLD）；`SINGLE` 完成后重新武装 | 选中 `Auto set` 行执行自动设置；选中 `Cursors` 行进入光标模式；选中 `Cal` 行启动两点标定 | — |
 
 > **实际实现（v3）**：菜单打开时 **KEY2（返回）** 和两个编码器始终有效；KEY1 在菜单任何
 > 一行都有定义（切当前通道），KEY4 在 `Auto set`（执行自动设置）/ `Cal`（启动标定）
 > 两行有定义；KEY3 在菜单里不响应。
 > 没有 EDIT 二级界面，编码器直接改值。标定流程进行中时只响应 KEY1（换通道）、
 > KEY2（取消）、KEY4（采当前点），编码器不参与。
+> **光标模式（F3）**：KEY1 循环 T1→T2→V1→V2；编码器1 / 编码器2 以 1 px / 10 px 移动选中光标；
+> KEY2 退出；KEY4 仍为 RUN/HOLD；KEY3 不响应。进入时强制切到双路显示（FFT 会自动退出）。
 >
 > **Key_Tick 的时基（实际实现）**：`Key_Tick()` 由 **TIM7 1 ms 中断**调用（TIM7 同时是 HAL
 > 时基，见 `Core/Src/stm32f4xx_hal_timebase_tim.c` 与 `main.c` 的中断回调），每 20 次调用
@@ -262,7 +266,7 @@ y_pixel = mid - round(volts / vdiv * 19)
 
 | 编码器 | MAIN 界面 | MENU 界面 | EDIT 界面 |
 | :--- | :--- | :--- | :--- |
-| 编码器1（PC6/PC7 = TIM8） | 调**当前通道的 V/div**（两路独立，状态栏并列显示两个值） | 上下移动光标（10 行，6 行可见滚动） | **改当前项的值** |
+| 编码器1（PC6/PC7 = TIM8） | 调**当前通道的 V/div**（两路独立，状态栏并列显示两个值） | 上下移动光标（11 行，6 行可见滚动） | **改当前项的值** |
 | 编码器2（PB6/PB7 = TIM4） | 调 **Time/div** | 改选中行的值（V/div、Time/div、Trig mode/src/edge/level、Pre-trig、Holdoff；`Auto set` / `Cal` 行不改值） | — |
 
 > **实际实现**：`User/BSP/Src/EncoderDrv.c` 已用 TIM8（编码器1，PC6/PC7）与 TIM4
@@ -290,13 +294,13 @@ static const uint32_t tdiv_us[] = {20, 50, 100, 200, 500, 1000,
 ┌───────────────────────────────────────────────┐
 │  App 层                                        │
 │   App_Scope.c     采样 → 测量 → 刷新调度        │
-│   Measure.c       过零 / Vpp / RMS / DC         │
+│   Measure.c       8 项测量（含 F/T/Duty）        │
 │   ScopeMenu.c     菜单状态机（MAIN/MENU/EDIT）  │
 ├───────────────────────────────────────────────┤
 │  View 层                                       │
 │   WaveView.c      网格 / 波形 / 光标            │
 │   StatusBar.c     状态栏 6 个字段               │
-│   ParamBar.c      参数栏 5 个字段               │
+│   ParamBar.c      参数栏 2×4 双页               │
 ├───────────────────────────────────────────────┤
 │  Driver 层（只碰硬件）                          │
 │   Lcd.c / Lcd.h   ST7789 初始化、窗口、像素、   │
@@ -312,6 +316,8 @@ static const uint32_t tdiv_us[] = {20, 50, 100, 200, 500, 1000,
 > **实际实现（10 月 22 日）**：分层比上图更细——`App`（`App_Scope.c`、`ScopeMenu.c`、`App_Rtos.c`）
 > → `View`（`View.c` / `WaveView.c` / `StatusBar.c` / `ParamBar.c`）与 `Algorithm`（`Measure.c`、
 > `Trigger.c`、`Fft.c`）→ `BSP`（`Lcd.c`、`Font.c`、`EncoderDrv.c`、`Key.c`、`ADC_Drv.c`、`Frontend.c` 等）。
+> **F3 后**：`ParamBar` 改为 2 行 2×4 双页；`WaveView` 的 `Wave_OverlayCursor()` 在行合成阶段叠加光标，
+> 光标状态通过 `WaveView_SetCursors()` 从 `App_Scope` 传入，不直接调 `Lcd_DrawLine`（否则会被行模板擦掉）。
 > `View` 与 `Algorithm` 都不包含 HAL 头文件，只认“mV / 采样率”；菜单只有 MAIN/MENU 两级
 > （无 EDIT），标定流程是 MENU 内的子状态；编码器由 `EncoderDrv.c`（TIM8/TIM4）提供，
 > 不是设计稿里的 `Encoder.c`。
@@ -417,11 +423,14 @@ ST7789 的 MADCTL 决定方向。横屏 320×240 与常见代码写法：
 | 运行中 | KEY3 | 显示模式循环：双路 → 仅 CH1 → 仅 CH2 → FFT 频谱（频谱看当前通道） | `Key` + `WaveView` + `Fft` |
 | 运行中 | KEY1 | 切换当前通道：参数栏测量 + 触发源 + 编码器1 的 V/div（+ 标定目标）一起切 | `Key` + `App_Scope` + `StatusBar` |
 | 运行中 | KEY2 | 进入 MENU（弹出 220×170 设置菜单） | `Key` + `ScopeMenu` |
-| MENU | 编码器1 | 光标在 10 行间移动，一屏 6 行、到边缘滚动 | `ScopeMenu` |
+| MENU | 编码器1 | 光标在 11 行间移动，一屏 6 行、到边缘滚动 | `ScopeMenu` |
 | MENU | 编码器2 | 改当前行的值（V/div 改当前通道、Time/div、Trig mode/src/edge/level、Pre-trig、Holdoff） | `ScopeMenu` + `App_Scope` |
 | MENU | KEY4（`Auto set` 行） | 执行一次自动设置：逐显示通道选 V/div、按当前通道周期选 Time/div，并在随后 1~2 帧继续收敛；不改变触发模式/预触发/Holdoff | `App_Scope`（`App_AutoSetup`） |
 | MENU | KEY1（任何行） | 切换当前通道（参数栏 + 触发源 + 编码器1 的 V/div + 标定目标） | `ScopeMenu` + `App_Scope` |
 | MENU | KEY4（`Cal` 行） | 启动两点标定 | `ScopeMenu` + `App_Scope` |
+| MENU | KEY4（`Cursors` 行） | 进入光标模式：参数栏切光标页，波形区叠加 T1/T2/V1/V2 四条光标 | `ScopeMenu` + `App_Scope` + `WaveView` + `ParamBar` |
+| 光标模式 | KEY1 / 编码器1、2 | 循环选 T1→T2→V1→V2；以 1 px / 10 px 移动选中光标 | `App_Scope` + `WaveView` |
+| 光标模式 | KEY2 | 退出光标模式，恢复进入前的显示模式，参数栏回自动页 | `App_Scope` |
 | MENU | 改 `Trig mode` / `Pre-trig` / `Holdoff` | 模式角标与触发位置标记更新；按新模式重新武装 | `ScopeMenu` + `App_Scope` + `WaveView` |
 | MENU | KEY2 | 返回 MAIN（关闭菜单） | `ScopeMenu` |
 | 标定 | KEY1 / KEY4 / KEY2 | 换通道重来 / 采当前点（GND → 3.3 V）/ 取消 | `App_Scope` + `Frontend` |
@@ -436,6 +445,8 @@ ST7789 的 MADCTL 决定方向。横屏 320×240 与常见代码写法：
 > 频谱复用 WaveView 的增量刷新（合成为 320 点假波形，vdiv 固定 1900），
 > 所以切换显示模式不需要整屏重画。
 > 菜单尺寸 220×170、10 行（一屏 6 行）；`Auto set` 是 10 月 23 日新增的 AUTO 自动量程/时基入口。
+> **F3（12 月 7 日）**：菜单再加 `Cursors` 行（11 行）；光标模式独立于菜单状态机，由 `App_Scope_UiStep` 拦截，
+> 优先级 `标定 > 光标 > 菜单 > 主界面`；光标位置不持久化，退出后下次进入回到默认 T1=80 / T2=240 / V1=79 / V2=155。
 >
 > **实际实现（12 月 3 日，F2）**：新增 `Trig mode`（`AUTO` / `NORMAL` / `SINGLE`）、
 > `Pre-trig`（0% / 25% / 50%）与 `Holdoff`（OFF / 20 / 50 / 100 / 200 / 500 ms）三行；

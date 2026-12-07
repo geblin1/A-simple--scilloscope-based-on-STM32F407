@@ -11,7 +11,13 @@
   *   编码器1  调当前通道的 V/div（两路各自独立）
   *   编码器2  调 Time/div
   *
-  * 菜单模式
+  * 光标模式（菜单 Cursors 行按 KEY4 进入）
+ * -------------------------------------
+ *   KEY1 循环选 T1 / T2 / V1 / V2，编码器移动选中的光标（1 细调 / 2 粗调），
+ *   KEY2 退出，KEY4 运行 / 停止，KEY3 不响应；V/div 与 Time/div 不可调。
+ *   参数栏切到光标读数页：T1/T2/dT/1÷dT 与 V1/V2/dV/SEL。
+ *
+ * 菜单模式
   * --------
   *   编码器1 上下移动选中行，编码器2 改数值，KEY2 退出
   *
@@ -157,6 +163,13 @@ typedef struct
     uint32_t holdoff_until;  /* Holdoff 到期 tick；0 = 无 */
     uint32_t sps;
     uint32_t tdiv_us;
+
+    /* 光标测量模式（菜单 Cursors 行 KEY4 进入；界面任务私有） */
+    uint8_t  cursor_mode;      /* 1 = 光标模式 */
+    uint8_t  cursor_sel;       /* 0 = T1，1 = T2，2 = V1，3 = V2 */
+    uint8_t  cursor_prev_show; /* 进入前的显示模式（FFT 时退出要恢复） */
+    uint16_t cursor_x[2];      /* 竖光标屏幕列：1..318 */
+    uint16_t cursor_y[2];      /* 横光标屏幕行：23..209 */
 } App_State;
 
 /* 一帧的可显示内容：两路已标定的 mV 值 + 两路各自的测量结果 + 当帧采样率 */
@@ -835,6 +848,177 @@ static uint32_t App_DisplaySps(void)
     return s_st.sps;
 }
 
+/* ------------------------------------------------------------------ */
+/* 光标测量（菜单 Cursors 行 KEY4 进入）                                */
+/* ------------------------------------------------------------------ */
+
+/* 光标位置用屏幕坐标保存：竖光标只用到列 x，横光标只用到行 y。
+   上下各留 1 px，避免整行/整列正好压在网格边框上时看不清。 */
+#define APP_CURSOR_X_MIN    1U
+#define APP_CURSOR_X_MAX    ((uint16_t)(VIEW_W - 2U))                    /* 318 */
+#define APP_CURSOR_Y_MIN    ((uint16_t)(VIEW_WAVE_Y + 1U))               /* 23  */
+#define APP_CURSOR_Y_MAX    ((uint16_t)(VIEW_WAVE_Y + VIEW_WAVE_H - 2U)) /* 209 */
+#define APP_CURSOR_SEL_COUNT 4U
+
+/* 复位到默认位置：T1/T2 在左/右 1/4 处，V1/V2 在中线上下各 2 格。
+   每次进入光标模式都复位 —— 上一次的位置对这一次的信号没有意义。 */
+static void App_CursorDefaults(void)
+{
+    s_st.cursor_x[0] = 80U;
+    s_st.cursor_x[1] = 240U;
+    s_st.cursor_y[0] = (uint16_t)((int32_t)VIEW_WAVE_MID_Y - (2 * VIEW_PX_PER_VDIV));
+    s_st.cursor_y[1] = (uint16_t)((int32_t)VIEW_WAVE_MID_Y + (2 * VIEW_PX_PER_VDIV));
+}
+
+/* 横光标位置换算成电压（mV）：中线 = 0 V，每 VIEW_PX_PER_VDIV 像素一格。
+   四舍五入按绝对值做，负数不会被 C 的整除截断方向影响。 */
+static int32_t App_CursorVoltMv(uint16_t y, uint16_t vdiv_mv)
+{
+    int32_t n    = (int32_t)VIEW_WAVE_MID_Y - (int32_t)y;
+    int32_t vdiv = (int32_t)vdiv_mv;
+    int32_t div  = VIEW_PX_PER_VDIV;
+
+    if (n >= 0)
+    {
+        return (n * vdiv + (div / 2)) / div;
+    }
+
+    return -(((-n) * vdiv + (div / 2)) / div);
+}
+
+/* 进入光标模式：从菜单 Cursors 行按 KEY4 调用。
+   FFT 模式的横轴是频率，光标没有意义：先记下显示模式并切回双路，退出时恢复。
+   进入时关闭菜单 —— 光标读数要占满参数栏。 */
+static void App_CursorEnter(void)
+{
+    s_st.cursor_prev_show = s_st.show_mode;
+
+    if (s_st.show_mode == APP_SHOW_FFT)
+    {
+        s_st.show_mode = APP_SHOW_BOTH;
+    }
+
+    s_st.cursor_mode = 1U;
+    s_st.cursor_sel  = 0U;
+    App_CursorDefaults();
+
+    s_st.menu      = 0U;
+    s_draw_pending = 1U;
+    WaveView_Invalidate();   /* 弹窗盖过波形区，必须整片重画 */
+}
+
+/* 退出光标模式（KEY2）：恢复进入前的显示模式并整片重画 */
+static void App_CursorExit(void)
+{
+    s_st.cursor_mode = 0U;
+    s_st.show_mode   = s_st.cursor_prev_show;
+    s_draw_pending   = 1U;
+    WaveView_Invalidate();
+}
+
+/* 光标模式下的按键/编码器处理，返回 1 = 需要重画。
+   KEY1 循环选中 T1 -> T2 -> V1 -> V2；KEY2 退出；KEY4 运行/停止；
+   KEY3 不响应（切走显示模式会让读数失去意义）。
+   编码器1 细调 1 px、编码器2 粗调 10 px；正转 = 竖光标右移 / 横光标上移。 */
+static uint8_t App_HandleCursor(int16_t d1, int16_t d2, uint8_t key)
+{
+    uint8_t redraw = 0U;
+    int32_t step   = (int32_t)d1 + ((int32_t)d2 * 10);
+
+    if (key == 1U)
+    {
+        s_st.cursor_sel = (uint8_t)((s_st.cursor_sel + 1U) % APP_CURSOR_SEL_COUNT);
+        redraw = 1U;
+    }
+    else if (key == 2U)
+    {
+        App_CursorExit();
+        return 1U;
+    }
+    else if (key == 4U)
+    {
+        App_ToggleRun();
+        redraw = 1U;
+    }
+
+    if (step != 0)
+    {
+        if (s_st.cursor_sel <= 1U)
+        {
+            int32_t x = (int32_t)s_st.cursor_x[s_st.cursor_sel] + step;
+
+            if (x < (int32_t)APP_CURSOR_X_MIN)
+            {
+                x = (int32_t)APP_CURSOR_X_MIN;
+            }
+            if (x > (int32_t)APP_CURSOR_X_MAX)
+            {
+                x = (int32_t)APP_CURSOR_X_MAX;
+            }
+            s_st.cursor_x[s_st.cursor_sel] = (uint16_t)x;
+        }
+        else
+        {
+            uint8_t idx = (uint8_t)(s_st.cursor_sel - 2U);
+            int32_t y   = (int32_t)s_st.cursor_y[idx] - step;   /* 正转 = 上移 = mV 增大 */
+
+            if (y < (int32_t)APP_CURSOR_Y_MIN)
+            {
+                y = (int32_t)APP_CURSOR_Y_MIN;
+            }
+            if (y > (int32_t)APP_CURSOR_Y_MAX)
+            {
+                y = (int32_t)APP_CURSOR_Y_MAX;
+            }
+            s_st.cursor_y[idx] = (uint16_t)y;
+        }
+
+        redraw = 1U;
+    }
+
+    return redraw;
+}
+
+/* 把 4 条光标的读数填进参数栏光标页。
+   时间读数跟屏幕上这一帧走（App_DisplaySps 的 PEND 原则）：HOLD 后改 Time/div
+   只影响下一次采集，屏幕还是旧帧，读数必须按旧帧的采样率算，否则光标位置
+   和读数对不上。没有帧或采样率未知时全部画 "---"（由 ParamBar 处理）。 */
+static void App_CursorFill(ParamBar_Info *pi)
+{
+    uint32_t sps  = App_DisplaySps();
+    uint16_t vdiv = App_VdivMv(s_st.measure_ch);
+    int32_t  v1;
+    int32_t  v2;
+
+    pi->cur_enabled = 1U;
+    pi->cur_sel     = (s_st.cursor_sel < APP_CURSOR_SEL_COUNT) ? s_st.cursor_sel : 0U;
+
+    v1 = App_CursorVoltMv(s_st.cursor_y[0], vdiv);
+    v2 = App_CursorVoltMv(s_st.cursor_y[1], vdiv);
+
+    pi->cur_v1_mv = v1;
+    pi->cur_v2_mv = v2;
+    pi->cur_dv_mv = v1 - v2;
+
+    if ((s_view.seq != 0U) && (sps != 0U))
+    {
+        uint32_t x1 = s_st.cursor_x[0];
+        uint32_t x2 = s_st.cursor_x[1];
+        uint32_t dt = (x2 >= x1) ? (x2 - x1) : (x1 - x2);
+
+        pi->cur_time_ok = 1U;
+        pi->cur_volt_ok = 1U;
+        /* 32 位就够：x <= 318，x * 1e6 <= 3.18e8 < 2^32；1e9 也小于 INT32_MAX。
+           这样不会引入 64 位除法库，Flash 省几百字节。 */
+        pi->cur_t1_us = (int32_t)((x1 * 1000000UL) / sps);
+        pi->cur_t2_us = (int32_t)((x2 * 1000000UL) / sps);
+        pi->cur_dt_us = (int32_t)((dt * 1000000UL) / sps);
+        pi->cur_inv_dt_mhz = (pi->cur_dt_us > 0)
+                                 ? (int32_t)(1000000000L / pi->cur_dt_us)
+                                 : 0;
+    }
+}
+
 static void App_DrawBars(void)
 {
     static StatusBar_Info s_sb_prev;   /* 上一次真正画到屏上的状态栏内容 */
@@ -871,7 +1055,10 @@ static void App_DrawBars(void)
         s_sb_valid = 1U;
     }
 
+    (void)memset(&pb, 0, sizeof(pb));
+
     pb.channel   = s_st.measure_ch;
+    pb.page      = (s_st.cursor_mode != 0U) ? PARAM_PAGE_CURSOR : PARAM_PAGE_AUTO;
     /* 暂停(HOLD)时保留最后一帧的测量值：大多数示波器都是这样，
        波形冻结住、数值也跟着冻结，方便读数。只看是否采到过数据。
        两路的测量结果随同一帧发布，所以 HOLD 时按 KEY1 切通道，
@@ -880,22 +1067,37 @@ static void App_DrawBars(void)
     {
         const Measure_Result *m = &s_view.meas[(s_st.measure_ch == 1U) ? 0U : 1U];
 
-        pb.valid     = m->valid;
-        pb.freq_mhz  = m->freq_mhz;
-        pb.period_us = m->period_us;
-        pb.vpp_mv    = m->vpp_mv;
-        pb.rms_mv    = m->rms_mv;
-        pb.mean_mv   = m->mean_mv;
+        pb.valid         = m->valid;
+        pb.freq_ok       = ((m->flags & MEASURE_FLAG_FREQ) != 0U) ? 1U : 0U;
+        pb.duty_ok       = ((m->flags & MEASURE_FLAG_DUTY) != 0U) ? 1U : 0U;
+        pb.near_nyq      = ((m->flags & MEASURE_FLAG_NEAR_NYQ) != 0U) ? 1U : 0U;
+        pb.freq_mhz      = m->freq_mhz;
+        pb.period_us     = m->period_us;
+        pb.vpp_mv        = m->vpp_mv;
+        pb.rms_mv        = m->rms_mv;
+        pb.mean_mv       = m->mean_mv;
+        pb.vmax_mv       = m->vmax_mv;
+        pb.vmin_mv       = m->vmin_mv;
+        pb.duty_permille = m->duty_permille;
     }
     else
     {
-        pb.valid     = 0U;
-        pb.freq_mhz  = 0;
-        pb.period_us = 0;
-        pb.vpp_mv    = 0;
-        pb.rms_mv    = 0;
-        pb.mean_mv   = 0;
+        pb.valid         = 0U;
+        pb.freq_mhz      = 0;
+        pb.period_us     = 0;
+        pb.vpp_mv        = 0;
+        pb.rms_mv        = 0;
+        pb.mean_mv       = 0;
+        pb.vmax_mv       = 0;
+        pb.vmin_mv       = 0;
+        pb.duty_permille = 0U;
     }
+
+    if (s_st.cursor_mode != 0U)
+    {
+        App_CursorFill(&pb);
+    }
+
     ParamBar_Draw(&pb);
 }
 
@@ -994,6 +1196,29 @@ static void App_DrawWave(void)
     if (s_view.seq == 0U)
     {
         return;
+    }
+
+    /* 光标层：交给 WaveView 在行合成里画，增量刷新时才不会被行模板擦掉。
+       光标模式里 V/div 与 Time/div 不可调，读数对应的刻度不会中途变化。
+       没帧时把光标关掉（进入/退出时 WaveView_Invalidate 负责整片重画）。 */
+    {
+        WaveView_Cursor wc;
+
+        if ((s_st.cursor_mode != 0U) && (s_view.seq != 0U))
+        {
+            wc.enabled = 1U;
+            wc.sel     = s_st.cursor_sel;
+            wc.x1      = s_st.cursor_x[0];
+            wc.x2      = s_st.cursor_x[1];
+            wc.y1      = (uint16_t)(s_st.cursor_y[0] - VIEW_WAVE_Y);
+            wc.y2      = (uint16_t)(s_st.cursor_y[1] - VIEW_WAVE_Y);
+        }
+        else
+        {
+            (void)memset(&wc, 0, sizeof(wc));
+        }
+
+        WaveView_SetCursors(&wc);
     }
 
     /* FFT 频谱：把谱线合成为一条"假波形"交给同一个 WaveView。
@@ -1489,6 +1714,16 @@ static uint8_t App_HandleMenu(int16_t d1, int16_t d2, uint8_t key)
         redraw          = 1U;
     }
 
+    /* 光标行：KEY4 进入光标测量模式（弹窗关闭，参数栏切到光标页） */
+    if (s_st.menu_sel == SCOPE_MENU_ROW_CURSORS)
+    {
+        if (key == 4U)
+        {
+            App_CursorEnter();
+            return 1U;
+        }
+    }
+
     /* 标定行：KEY4 启动两点标定（标定哪一路由上面的 KEY1 决定） */
     if (s_st.menu_sel == SCOPE_MENU_ROW_CAL)
     {
@@ -1613,6 +1848,11 @@ void App_Scope_Init(void)
     s_st.single_done  = 0U;
     s_st.acq_error    = 0U;
     s_st.holdoff_until = 0U;
+
+    s_st.cursor_mode      = 0U;          /* 光标模式默认关闭，从菜单 Cursors 行进入 */
+    s_st.cursor_sel       = 0U;
+    s_st.cursor_prev_show = APP_SHOW_BOTH;
+    App_CursorDefaults();
 
     (void)memset(&s_frame, 0, sizeof(s_frame));
     (void)memset(&s_view, 0, sizeof(s_view));
@@ -1808,6 +2048,44 @@ uint8_t App_Scope_UiStep(void)
         else
         {
             App_CalHandle(key);
+        }
+        return 1U;
+    }
+
+    /* 光标模式：按键与编码器都归光标；本帧不再经过主界面处理，
+       KEY2 退出这一帧也不能被当成"进入菜单"。 */
+    if (s_st.cursor_mode != 0U)
+    {
+        redraw = App_HandleCursor(d1, d2, key);
+
+        if (s_st.cursor_mode != 0U)
+        {
+            if (App_PullFrame() != 0U)
+            {
+                redraw = 1U;
+            }
+            if (App_PhaseChanged() != 0U)
+            {
+                redraw = 1U;
+            }
+            if (redraw != 0U)
+            {
+                s_draw_pending = 1U;
+            }
+            if ((s_draw_pending != 0U) && (App_UiDrawFrame() != 0U))
+            {
+                s_draw_pending = 0U;
+            }
+            return redraw;
+        }
+
+        /* 刚按 KEY2 退出：本帧按主界面重画一次 */
+        (void)App_PullFrame();
+        (void)App_PhaseChanged();
+        s_draw_pending = 1U;
+        if ((s_draw_pending != 0U) && (App_UiDrawFrame() != 0U))
+        {
+            s_draw_pending = 0U;
         }
         return 1U;
     }

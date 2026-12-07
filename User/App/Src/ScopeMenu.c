@@ -269,6 +269,11 @@ void ScopeMenu_Draw(const ScopeMenu_Info *info)
                 (void)snprintf(value, sizeof(value), "KEY4");
                 break;
 
+            case SCOPE_MENU_ROW_CURSORS:
+                (void)snprintf(text, sizeof(text), "Cursors");
+                (void)snprintf(value, sizeof(value), "KEY4");
+                break;
+
             case SCOPE_MENU_ROW_CAL:
                 (void)snprintf(text, sizeof(text), "Cal");
                 (void)snprintf(value, sizeof(value), "CH%u",

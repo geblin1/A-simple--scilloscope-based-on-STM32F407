@@ -13,8 +13,8 @@
 | KEY2 | PE3 | 上拉输入，低电平有效 | 按下 = 0 |
 | KEY3 | PE4 | 上拉输入，低电平有效 | 按下 = 0 |
 | KEY4 | PE5 | 上拉输入，低电平有效 | 按下 = 0 |
-| 编码器1 | PC6 / PC7 (TIM8_CH1/CH2) | 编码器模式，x4 计数 | 主界面调**当前通道**的 V/div（两路独立，并切换该路前端量程），菜单里选行 |
-| 编码器2 | PB6 / PB7 (TIM4_CH1/CH2) | 编码器模式，x4 计数 | 主界面调 Time/div，菜单里改选中行的值 |
+| 编码器1 | PC6 / PC7 (TIM8_CH1/CH2) | 编码器模式，x4 计数 | 主界面调**当前通道**的 V/div（两路独立，并切换该路前端量程），菜单里选行，光标模式里移动选中光标 **1 px/格** |
+| 编码器2 | PB6 / PB7 (TIM4_CH1/CH2) | 编码器模式，x4 计数 | 主界面调 Time/div，菜单里改选中行的值，光标模式里移动选中光标 **10 px/格** |
 
 ---
 
@@ -43,6 +43,8 @@
 | **KEY4** | 运行 / 停止；SINGLE 完成后重新武装 | 绿色 `RUN` ↔ 琥珀色 `HOLD`，停止时保留最后一帧波形。SINGLE 抓到一帧后会自动停采（角标 `SINGLE DONE`），再按一次 KEY4 清掉完成状态、重新武装 |
 | **编码器1 旋转** | 调**当前通道的 V/div** | 两路各自独立：状态栏同时显示两个值（CH1 色 / CH2 色）；哪一路跨过 1.00 V/div 与 2.00 V/div，就切换哪一路的前端量程 |
 | **编码器2 旋转** | 调 **Time/div** | 同时改变实际采样率 |
+
+> 菜单 `Cursors` 行按 KEY4 进入**光标模式**后，KEY1 / KEY2 / KEY4 与两个编码器改作光标用途（V/div、Time/div 暂不可调），见 §4.5。
 
 > 上电默认 **AUTO 模式、上升沿触发**（`Trig src = CH1`、`Trig level = 0 mV`、
 > `Trig pre = 50%`、`Holdoff = OFF`），所以 KEY4 跑起来
@@ -128,11 +130,11 @@
 
 ## 4. 设置菜单（MENU）操作
 
-按 **KEY2** 进入，波形区中央弹出 `SETTINGS` 窗口。菜单共 **10 行**，一次只显示 **6 行**；
-选中行移出窗口时整页滚动，标题右侧显示当前页（如 `1-6/10`）：
+按 **KEY2** 进入，波形区中央弹出 `SETTINGS` 窗口。菜单共 **11 行**，一次只显示 **6 行**；
+选中行移出窗口时整页滚动，标题右侧显示当前页（如 `1-6/11`）：
 
 ```
-SETTINGS                          1-6/10
+SETTINGS                          1-6/11
   V/div C1       500m/2.0V  ← 红底 = 当前选中行（C1 = 当前通道，斜杠后是 CH2）
   Time/div       1.00ms
   Trig mode      AUTO
@@ -141,25 +143,25 @@ SETTINGS                          1-6/10
   Trig level     +0mV
 KEY2: back   ROT: change
 
-SETTINGS                          5-10/10   ← 选中 Cal 行时
-  Trig edge      RISE
+SETTINGS                          6-11/11   ← 选中 Cal 行时
   Trig level     +0mV
   Trig pre       50%
   Holdoff        OFF
   Auto set       KEY4
+  Cursors        KEY4
   Cal            CH1
 KEY2: back   ROT: change
 ```
 
 | 操作 | 功能 |
 | :--- | :--- |
-| **编码器1 旋转** | 上下移动选中行（10 行循环；窗口随选中行滚动，一次显示 6 行） |
+| **编码器1 旋转** | 上下移动选中行（11 行循环；窗口随选中行滚动，一次显示 6 行） |
 | **编码器2 旋转** | 修改选中行的数值：V/div（当前通道）、Time/div、Trig mode、Trig src、Trig edge、Trig level、Trig pre、Holdoff；`Auto set` / `Cal` 行不改值 |
 | **KEY1** | **任何一行都有效**：切换当前通道（CH1 ↔ CH2），参数栏、触发源、编码器1 的 V/div、Cal 行都跟着走 |
-| **KEY4** | 选中 `Auto set` 行时执行一次自动设置；选中 `Cal` 行时启动两点标定；其他行不响应 |
+| **KEY4** | 选中 `Auto set` 行时执行一次自动设置；选中 `Cursors` 行时进入光标测量模式；选中 `Cal` 行时启动两点标定；其他行不响应 |
 | **KEY2** | 退出菜单，回到主界面 |
 
-- 菜单打开时，**KEY3 不响应**；KEY1 在每一行都有效，KEY4 只在 `Auto set` / `Cal` 行有定义。
+- 菜单打开时，**KEY3 不响应**；KEY1 在每一行都有效，KEY4 只在 `Auto set` / `Cursors` / `Cal` 行有定义。
 - 菜单里的 `Time/div` 修改后，新值在**下一次采集**生效：运行中下一帧到达后状态栏更新；HOLD / SINGLE DONE 时状态栏保留冻结帧的时基并显示 `PEND`，按 KEY4 重新武装并采到新帧后才更新。
 - **V/div 按当前通道分别设置**：菜单 `V/div` 行改的是 KEY1 选中的那一路，行内同时显示两路值（`500m/2.0V`），方便对照；主界面编码器1 改的也是当前通道。两路各自有独立的前端量程与跳线对应关系。
 - 改 `Trig mode` / `Trig pre` / `Holdoff` 会立即**重新武装**触发布局：清掉 SINGLE 的完成状态和旧 Holdoff，但**不改 RUN/HOLD**；如果当时是 HOLD，仍要按 KEY4 才开始采集。
@@ -344,6 +346,27 @@ NORMAL / SINGLE 未触发时不会发布新帧，屏幕上可能保留上一帧�
 
 ---
 
+### 光标模式（CURSORS，菜单第 10 行）
+
+在菜单里转到 **Cursors** 行按 **KEY4** 进入。进入后参数栏自动切到**光标页**，波形区出现两条竖光标（T1 / T2）和两条横光标（V1 / V2）；**不会自动暂停**，想让画面停住再量就按 KEY4。进入时如果正在 FFT 模式，会先切回双通道显示，退出时恢复原来的显示模式。
+
+| 操作 | 功能 |
+| :--- | :--- |
+| **KEY1** | 循环选中：T1 → T2 → V1 → V2（选中的那条画成白色） |
+| **KEY2** | 退出光标模式，回到主界面（恢复进入前的显示模式） |
+| **KEY3** | 不响应 |
+| **KEY4** | RUN / HOLD（与主界面一致；SINGLE DONE 后按它重新武装） |
+| **编码器1** | 移动选中光标：**1 px/格**；竖光标向右、横光标向上（电压增大） |
+| **编码器2** | 移动选中光标：**10 px/格** |
+
+- 每次进入都复位到默认位置：T1 = 第 80 列、T2 = 第 240 列；V1 = 中线上方 2 格、V2 = 中线下方 2 格。
+- 边界：竖光标 x ∈ [1, 318]，横光标 y ∈ [23, 209]（波形区内），到边停住不循环。
+- **V/div、Time/div 在光标模式里不可调**，避免读数与屏幕上那帧的刻度不一致；要换档先按 KEY2 退出。
+- 参数栏光标页第 1 行：T1 / T2 / dT / 1/dT；第 2 行：V1 / V2 / dV / SEL（显示当前选中的光标名）。
+- 时间读数按屏幕上这一帧的采样率换算：t = x / sps，dT = |x2 − x1| / sps，1/dT 取整数 mHz；电压读数按当前通道的档位换算：V = (117 − y) × V/div ÷ 19，dV = V1 − V2。
+- 显示 PEND（时基待生效）时，光标仍用冻结帧自己的采样率算，和状态栏/参数栏口径一致；没有帧、dT = 0 或 1/dT 无法表示时显示 ---。
+- **OVR 只出现在自动测量页**：接近 Nyquist 时 F / T / Dty 会显示 OVR；光标页是手动测量，不显示 OVR。
+
 ## 5. 屏幕分区速查
 
 ```
@@ -355,7 +378,8 @@ NORMAL / SINGLE 未触发时不会发布新帧，屏幕上可能保留上一帧�
 │          中间十字为 0 V 基准轴                │
 │                                              │
 ├──────────────────────────────────────────────┤
-│ F 1.00kHz  T 1.00ms  Vpp 3.30V  RMS 1.17V DC 1.65V │  参数栏 28 px
+│ F 1.00kHz  T 1.00ms  Vpp 3.30V  Dty 50.0%       │  参数栏 28 px（自动页）
+│ Max 3.30V  Min 0mV   Avg 1.65V  RMS 1.17V       │
 └──────────────────────────────────────────────┘
 ```
 
@@ -365,9 +389,10 @@ NORMAL / SINGLE 未触发时不会发布新帧，屏幕上可能保留上一帧�
   **灰色 = 已锁定**、**红色 = 未触发**（自由滚动），触发关闭时不显示。
   KEY3 切到 FFT 时，波形区画的是当前通道的幅度谱（横轴 0 … 采样率/2、纵轴 0 … −60 dB），
   不再画时域波形，也不画触发电平线。
-- **参数栏**：`F` 频率、`T` 周期、`Vpp` 峰峰值、`RMS` 有效值、`DC` 直流分量。测不到（如直流信号）显示 `---`。
+- **参数栏**：2 行 × 4 字段、双页。自动页第 1 行 `F` 频率、`T` 周期、`Vpp` 峰峰值、`Dty` 占空比，第 2 行 `Max` / `Min` / `Avg`（直流均值）/ `RMS`（真有效值）；光标页见 §4.5。测不到（如直流信号）显示 `---`。
   这些数值都是**探头看到的真实输入电压**（已按当前量程扣掉 1.65 V 偏置并补回衰减），
-  `DC` 可以为负；`RMS` 是包含直流分量的真有效值（纯直流时等于 `|DC|`）。
+  `Avg` 可以为负；`RMS` 是包含直流分量的真有效值（纯直流时等于 `|Avg|`）。
+  频率/周期/占空比接近采样率上限时，自动页对应字段显示 **`OVR`** 而不是给出可疑数值；幅度太小（< 60 mV）时频率/周期/占空比显示 `---`。
 - 波形颜色：CH1 显示为**蓝色**（配置值 `0xFFE0`，注释写的是"黄"）、CH2 显示为**红色**（配置值 `0x07FF`，注释写的是"青"）。
   这是面板 RGB/BGR 通道顺序与配置不同导致的，**颜色配置不用改**，只需按实际显示认线。
 
@@ -439,6 +464,12 @@ A：先看角标。`AUTO FREE` = AUTO 本帧没触发，画面按自由滚动发
 **Q：主界面卡在 HOLD 不动？**
 A：按 KEY4 切回 RUN。HOLD 状态下不采集，只保留最后一帧。若角标是 `SINGLE DONE`，说明是 SINGLE 已经抓到一帧后主动停采，按 KEY4 会重新武装；这不是故障。
 
+**Q：怎么用光标量一个周期 / 峰峰值？**
+A：KEY2 进菜单 → 编码器1 转到 Cursors 行 → KEY4 进入。KEY1 选到 T1，转编码器把第一条竖线对齐到波形的一个上升沿，再 KEY1 选 T2 对齐到下一个上升沿，参数栏 dT 就是一个周期、1/dT 是频率（按显示帧采样率换算）。测电压：选 V1 对齐波峰、V2 对齐波谷，dV 即峰峰值。选中的光标画成白色，方便区分。
+
+**Q：参数栏显示 --- 或 OVR 是什么意思？**
+A：--- = 当前帧测不出来：直流信号没有穿越点、幅度小于 60 mV（小于迟滞带）、通道没接信号或刚上电还没有帧。OVR = 信号频率已经接近/超过这套时基能可靠测量的范围（高于显示采样率的 1/4），频率/周期/占空比不再可信；把 Time/div 调快（提高采样率）再测。电压类字段（Vpp/Max/Min/Avg/RMS）不受 OVR 影响。光标页的读数是手动的，不会显示 OVR。
+
 **Q：屏幕全黑？**
 A：先确认背光（PB2）为高电平，再检查 `User/BSP/Src/Lcd.c` 里的 `LCD_MADCTL` 宏。详见 `LCD_UI_DESIGN.md` 与 `TROUBLESHOOTING.md`。
 
@@ -456,6 +487,10 @@ A：先确认背光（PB2）为高电平，再检查 `User/BSP/Src/Lcd.c` 里的
 | FFT 算法（256 点定点、去直流、整数 dB） | `User/Algorithm/Src/Fft.c`（表在 `Src/FftTables.h`，由 `tools/gen_fft_tables.py` 生成） |
 | F2 触发状态机（AUTO / NORMAL / SINGLE、预触发、Holdoff） | `User/App/Src/App_Scope.c`（`App_TriggerPolicyStep()` / `App_TriggerRearm()` / `App_ToggleRun()`） |
 | 触发位置标记、状态角标 | `User/View/Src/WaveView.c`（`WaveView_DrawTriggerPos()` / `WaveView_DrawBadge()`） |
+| 光标线与触发标记的行内合成 | `User/View/Src/WaveView.c`（`WaveView_SetCursors()` / `Wave_OverlayCursor()`） |
+| 自动测量（Vpp / RMS / 均值 / 频率 / 周期 / 占空比 / Vmax / Vmin） | `User/Algorithm/Src/Measure.c`（`Measure_Analyze()`） |
+| 光标模态、移动、读数换算 | `User/App/Src/App_Scope.c`（`App_CursorEnter()` / `App_HandleCursor()` / `App_CursorFill()`） |
+| 参数栏双页（自动 / 光标） | `User/View/Src/ParamBar.c`（`ParamBar_Draw()`） |
 | 自动设置（AUTO 选 V/div、Time/div） | `User/App/Src/App_Scope.c`（`App_AutoSetup()` / `App_AutoVdiv()` / `App_AutoTdiv()`） |
 | 逐通道两点标定与 flash 保存 | `User/BSP/Src/Frontend.c` + `User/App/Src/App_Scope.c` 的标定状态机 |
 | 状态栏 / 参数栏 / 波形绘制 | `User/View/Src/StatusBar.c`、`ParamBar.c`、`WaveView.c` |
